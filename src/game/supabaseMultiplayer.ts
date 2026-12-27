@@ -474,7 +474,8 @@ export function connectRoom(serverCfg: ServerConfig) {
               n: cur.playerName,
               k: accIdx,
               p: [q2(px), q2(py), q2(pz)],
-              y: q2(cur.playerYaw),
+              // Camera forward is -Z at yaw=0 while character_agent.glb faces +Z -> add Math.PI so remote players face where they look!
+              y: q2(cur.playerYaw + Math.PI),
               s: speed,
               a: cur.weaponEquipped ? 1 : 0,
               x: holdingExt ? 1 : 0,

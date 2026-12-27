@@ -266,8 +266,8 @@ export function HUD() {
         />
       )}
 
-      {/* TOP-LEFT: 1:1 Reference Dark Round Burger Pill (medium responsive size on mobile) */}
-      <div style={{ position: 'absolute', top: `${edgePad}px`, left: `${edgePad}px`, pointerEvents: 'auto' }}>
+      {/* TOP-LEFT: 1:1 Reference Dark Round Burger Pill (zIndex: 10 above mobile drag zones!) */}
+      <div style={{ position: 'absolute', top: `${edgePad}px`, left: `${edgePad}px`, zIndex: 10, pointerEvents: 'auto' }}>
         <button
           onClick={handleOpenEscapeMenu}
           aria-label="Menu"
@@ -298,6 +298,7 @@ export function HUD() {
             top: `${edgePad}px`,
             left: '50%',
             transform: 'translateX(-50%)',
+            zIndex: 10,
             height: `${pillSize}px`,
             padding: isMobile ? '0 16px' : '0 22px',
             borderRadius: '9999px',
@@ -335,14 +336,16 @@ export function HUD() {
         </div>
       )}
 
-      {/* TOP-RIGHT: 1:1 Collapsible MM2 Player Leaderboard */}
+      {/* TOP-RIGHT: 1:1 Collapsible MM2 Player Leaderboard (zIndex: 10 — Invite & Minimize 100% clickable on phone!) */}
       <div
         style={{
           position: 'absolute',
           top: `${edgePad}px`,
           right: `${edgePad}px`,
+          zIndex: 10,
           width: isMobile ? '178px' : '232px',
           pointerEvents: 'auto',
+          touchAction: 'manipulation',
           display: 'flex',
           flexDirection: 'column',
           alignItems: 'flex-end',
@@ -467,7 +470,7 @@ export function HUD() {
         </button>
       </div>
 
-      {/* HOST-ONLY START BAR IN SERVER WAITING LOBBY */}
+      {/* HOST-ONLY START BAR IN SERVER WAITING LOBBY (zIndex: 10 — Invite & Start Game 100% clickable on phone!) */}
       {phase === 'waiting_host' && !escapeMenuOpen && (
         <div
           style={{
@@ -475,7 +478,9 @@ export function HUD() {
             bottom: hasExtinguisherSlot ? (isMobile ? '78px' : '90px') : '20px',
             left: '50%',
             transform: 'translateX(-50%)',
+            zIndex: 10,
             pointerEvents: 'auto',
+            touchAction: 'manipulation',
             display: 'flex',
             alignItems: 'center',
             gap: '8px',
@@ -615,7 +620,7 @@ export function HUD() {
         </div>
       )}
 
-      {/* SPECTATOR MODE BAR (When Dead: Q = Prev, E = Next Alive Player!) */}
+      {/* SPECTATOR MODE BAR (zIndex: 10 — Q/E buttons 100% clickable on phone!) */}
       {!playerAlive && phase === 'playing' && !escapeMenuOpen && (
         <div
           style={{
@@ -623,7 +628,9 @@ export function HUD() {
             bottom: '20px',
             left: '50%',
             transform: 'translateX(-50%)',
+            zIndex: 10,
             pointerEvents: 'auto',
+            touchAction: 'manipulation',
             display: 'flex',
             alignItems: 'center',
             gap: '10px',
@@ -687,15 +694,17 @@ export function HUD() {
         </div>
       )}
 
-      {/* ROBLOX-STYLE BOTTOM-CENTER INVENTORY HOTBAR: [1] Knife/Pistol · [2] Fire Extinguisher */}
+      {/* ROBLOX-STYLE BOTTOM-CENTER INVENTORY HOTBAR (zIndex: 12 — [1] & [2] 100% clickable on phone!) */}
       {showHotbar && (
         <div
           style={{
             position: 'absolute',
-            bottom: '14px',
+            bottom: 'max(14px, env(safe-area-inset-bottom))',
             left: '50%',
             transform: 'translateX(-50%)',
+            zIndex: 12,
             pointerEvents: 'auto',
+            touchAction: 'manipulation',
             display: 'flex',
             alignItems: 'center',
             gap: '8px',
@@ -800,7 +809,7 @@ export function HUD() {
         </div>
       )}
 
-      {/* CONTEXT INTERACT PILL: Fire Alarm / Fire Extinguisher / Dropped Pistol (tappable on mobile!) */}
+      {/* CONTEXT INTERACT PILL (zIndex: 12 — tappable on phone!) */}
       {contextPromptLabel && !escapeMenuOpen && phase !== 'blackout' && (
         <button
           onClick={handleContextUseClick}
@@ -809,7 +818,9 @@ export function HUD() {
             bottom: showHotbar ? (isMobile ? '82px' : '92px') : '72px',
             left: '50%',
             transform: 'translateX(-50%)',
+            zIndex: 12,
             pointerEvents: 'auto',
+            touchAction: 'manipulation',
             height: '36px',
             padding: '0 16px',
             borderRadius: '9999px',

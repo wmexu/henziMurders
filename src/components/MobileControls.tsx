@@ -75,6 +75,7 @@ export function MobileControls() {
   const joyTouchId = useRef<number | null>(null);
   const lookTouchId = useRef<number | null>(null);
   const lastLookPos = useRef({ x: 0, y: 0 });
+  const lookStartPos = useRef({ x: 0, y: 0, time: 0 });
   const thumbOrigin = useRef({ x: 0, y: 0 });
 
   useEffect(() => {
@@ -153,13 +154,14 @@ export function MobileControls() {
     }
   };
 
-  // Right-side touch drag camera look
+  // Right-side touch drag camera look (also forwards clean short taps for 3D Fire Alarm interaction!)
   const onLookTouchStart = (e: React.TouchEvent) => {
     if (lookTouchId.current !== null) return;
     const t = e.changedTouches[0];
     if (!t) return;
     lookTouchId.current = t.identifier;
     lastLookPos.current = { x: t.clientX, y: t.clientY };
+    lookStartPos.current = { x: t.clientX, y: t.clientY, time: performance.now() };
   };
 
   const onLookTouchMove = (e: React.TouchEvent) => {
@@ -178,7 +180,13 @@ export function MobileControls() {
   const onLookTouchEnd = (e: React.TouchEvent) => {
     if (lookTouchId.current === null) return;
     for (let i = 0; i < e.changedTouches.length; i++) {
-      if (e.changedTouches[i].identifier === lookTouchId.current) {
+      const t = e.changedTouches[i];
+      if (t.identifier === lookTouchId.current) {
+        const moveDist = Math.hypot(t.clientX - lookStartPos.current.x, t.clientY - lookStartPos.current.y);
+        const dtMs = performance.now() - lookStartPos.current.time;
+        if (moveDist < 12 && dtMs < 280) {
+          worldRefs.mobileInput.tapScreenPos = { x: t.clientX, y: t.clientY };
+        }
         lookTouchId.current = null;
         break;
       }
@@ -210,8 +218,8 @@ export function MobileControls() {
   };
 
   return (
-    <div style={{ position: 'fixed', inset: 0, pointerEvents: 'none', zIndex: 24 }}>
-      {/* LEFT 30% WIDTH × BOTTOM 50% HEIGHT: Invisible Roblox Dynamic Thumbstick Zone */}
+    <>
+      {/* BACKGROUND TOUCH ZONES (zIndex: 1 — strictly BELOW all HUD buttons at zIndex: 10+ so Invite, Start Game, Minimize & Inventory are 100% clickable!) */}
       {playerAlive && (
         <div
           onTouchStart={onJoyTouchStart}
@@ -224,13 +232,13 @@ export function MobileControls() {
             bottom: 0,
             width: '30vw',
             height: '50vh',
+            zIndex: 1,
             pointerEvents: 'auto',
             touchAction: 'none',
           }}
         />
       )}
 
-      {/* RIGHT 70% SCREEN: Smooth Touch Camera Drag Zone */}
       <div
         onTouchStart={onLookTouchStart}
         onTouchMove={onLookTouchMove}
@@ -240,8 +248,9 @@ export function MobileControls() {
           position: 'fixed',
           left: '30vw',
           right: 0,
-          top: '64px',
+          top: 0,
           bottom: 0,
+          zIndex: 1,
           pointerEvents: 'auto',
           touchAction: 'none',
         }}
@@ -259,6 +268,7 @@ export function MobileControls() {
             borderRadius: '9999px',
             backgroundColor: 'rgba(255, 255, 255, 0.10)',
             border: '1.5px solid rgba(255, 255, 255, 0.24)',
+            zIndex: 8,
             pointerEvents: 'none',
           }}
         >
@@ -277,13 +287,14 @@ export function MobileControls() {
         </div>
       )}
 
-      {/* RIGHT-SIDE MINIMALIST TRANSPARENT ROBLOX ACTION CLUSTER (iPad & iPhone safe-area padded, zero double-tap!) */}
+      {/* RIGHT-SIDE MINIMALIST TRANSPARENT ROBLOX ACTION CLUSTER (zIndex: 12 — cleanly above drag zones!) */}
       {playerAlive && (
         <div
           style={{
             position: 'fixed',
             right: 'max(16px, env(safe-area-inset-right))',
             bottom: 'max(22px, env(safe-area-inset-bottom))',
+            zIndex: 12,
             display: 'flex',
             flexDirection: 'column',
             alignItems: 'flex-end',
@@ -291,15 +302,14 @@ export function MobileControls() {
             pointerEvents: 'none',
           }}
         >
-          {/* Top Utility Row: Camera Mode + Run + Crouch */}
+          {/* Top Utility Row: Camera Mode + Run + Crouch (Single-tap onPointerDown ONLY — NEVER double-fires on iOS/Android!) */}
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', pointerEvents: 'auto' }}>
             <button
-              onTouchStart={(e) => {
-                e.preventDefault();
+              type="button"
+              onPointerDown={(e) => {
                 e.stopPropagation();
                 toggleCameraMode();
               }}
-              onClick={toggleCameraMode}
               aria-label="Camera"
               style={{ ...btnBase, width: '44px', height: '44px' }}
             >
@@ -308,12 +318,11 @@ export function MobileControls() {
             </button>
 
             <button
-              onTouchStart={(e) => {
-                e.preventDefault();
+              type="button"
+              onPointerDown={(e) => {
                 e.stopPropagation();
                 toggleMobileSprint();
               }}
-              onClick={toggleMobileSprint}
               aria-label="Run"
               style={{
                 ...btnBase,
@@ -328,12 +337,11 @@ export function MobileControls() {
             </button>
 
             <button
-              onTouchStart={(e) => {
-                e.preventDefault();
+              type="button"
+              onPointerDown={(e) => {
                 e.stopPropagation();
                 toggleCrouch();
               }}
-              onClick={toggleCrouch}
               aria-label="Crouch"
               style={{
                 ...btnBase,
@@ -352,12 +360,9 @@ export function MobileControls() {
           <div style={{ display: 'flex', alignItems: 'center', gap: '10px', pointerEvents: 'auto' }}>
             {showThrowBtn && (
               <button
-                onTouchStart={(e) => {
-                  e.preventDefault();
+                type="button"
+                onPointerDown={(e) => {
                   e.stopPropagation();
-                  worldRefs.mobileInput.secondaryQueued = true;
-                }}
-                onClick={() => {
                   worldRefs.mobileInput.secondaryQueued = true;
                 }}
                 aria-label="Throw Knife"
@@ -370,8 +375,8 @@ export function MobileControls() {
 
             {showPrimaryBtn && (
               <button
-                onTouchStart={(e) => {
-                  e.preventDefault();
+                type="button"
+                onPointerDown={(e) => {
                   e.stopPropagation();
                   if (holdingExt) {
                     worldRefs.mobileInput.sprayingHeld = true;
@@ -380,28 +385,19 @@ export function MobileControls() {
                     worldRefs.mobileInput.primaryQueued = true;
                   }
                 }}
-                onTouchEnd={(e) => {
-                  e.preventDefault();
+                onPointerUp={(e) => {
                   e.stopPropagation();
                   if (holdingExt) {
                     worldRefs.mobileInput.sprayingHeld = false;
                     setSprayingExtinguisher(false);
                   }
                 }}
-                onTouchCancel={() => {
+                onPointerCancel={() => {
                   worldRefs.mobileInput.sprayingHeld = false;
                   setSprayingExtinguisher(false);
                 }}
-                onMouseDown={() => {
-                  if (holdingExt) {
-                    worldRefs.mobileInput.sprayingHeld = true;
-                    setSprayingExtinguisher(true);
-                  } else {
-                    worldRefs.mobileInput.primaryQueued = true;
-                  }
-                }}
-                onMouseUp={() => {
-                  if (holdingExt) {
+                onPointerLeave={() => {
+                  if (holdingExt && worldRefs.mobileInput.sprayingHeld) {
                     worldRefs.mobileInput.sprayingHeld = false;
                     setSprayingExtinguisher(false);
                   }
@@ -423,12 +419,9 @@ export function MobileControls() {
             )}
 
             <button
-              onTouchStart={(e) => {
-                e.preventDefault();
+              type="button"
+              onPointerDown={(e) => {
                 e.stopPropagation();
-                worldRefs.mobileInput.jumpQueued = true;
-              }}
-              onClick={() => {
                 worldRefs.mobileInput.jumpQueued = true;
               }}
               aria-label="Jump"
@@ -439,6 +432,6 @@ export function MobileControls() {
           </div>
         </div>
       )}
-    </div>
+    </>
   );
 }

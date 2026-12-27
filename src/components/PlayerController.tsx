@@ -594,6 +594,30 @@ export function PlayerController() {
         mob.secondaryQueued = false;
         performSecondaryThrow();
       }
+      if (mob.tapScreenPos) {
+        const tap = mob.tapScreenPos;
+        mob.tapScreenPos = null;
+        // Raycast tap directly into 3D world so tapping the red Fire Alarm on phone/iPad pulls it cleanly!
+        if (!st.fireAlarmActive && st.playerAlive) {
+          const ndcX = (tap.x / window.innerWidth) * 2 - 1;
+          const ndcY = -(tap.y / window.innerHeight) * 2 + 1;
+          const tapRay = new THREE.Raycaster();
+          tapRay.setFromCamera(new THREE.Vector2(ndcX, ndcY), camera);
+          const alarmCenter = new THREE.Vector3(FIRE_ALARM_POS[0], FIRE_ALARM_POS[1], FIRE_ALARM_POS[2]);
+          const toAlarm = alarmCenter.clone().sub(tapRay.ray.origin);
+          const dist = toAlarm.length();
+          if (dist < 4.8) {
+            const proj = toAlarm.dot(tapRay.ray.direction);
+            if (proj > 0.2) {
+              const perpSq = Math.max(0, dist * dist - proj * proj);
+              if (perpSq <= 0.34 * 0.34) {
+                st.triggerFireAlarm(false);
+                broadcastFireAlarm();
+              }
+            }
+          }
+        }
+      }
       if (st.activeSlot === 'extinguisher') {
         if (mob.sprayingHeld && !st.isSprayingExtinguisher) {
           st.setSprayingExtinguisher(true);

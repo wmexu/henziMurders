@@ -17,5 +17,6 @@ export const worldRefs = {
     sprayingHeld: false,
     primaryQueued: false,
     secondaryQueued: false,
+    tapScreenPos: null as { x: number; y: number } | null,
   },
 };
