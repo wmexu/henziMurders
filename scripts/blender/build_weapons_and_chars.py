@@ -236,61 +236,63 @@ def build_corporate_agent():
 
     root = make_empty("AgentRoot", (0, 0, 0))
     hips = make_empty("Hips", (0, 0, 0.94), root)
+    torso = make_empty("Torso", (0, 0, 0.0), hips)
 
-    # Tailored Suit Torso (tapered athletic chest + waist + coat skirt + shirt V-front + tie!)
-    make_capsule("Torso_Jacket", 0.145, 0.195, 0.46, m_suit, loc=(0, 0, 0.25), scale=(1.16, 0.72, 1.0), parent=hips)
-    make_capsule("Torso_CoatSkirt", 0.165, 0.148, 0.18, m_suit, loc=(0, 0, -0.02), scale=(1.12, 0.74, 1.0), parent=hips)
-    # Shirt collar & chest V-panel facing +Y (forward = +Y in Blender -> -Z? Wait: in Three.js characters face +Z or -Z; let's face -Y in Blender -> +Z in glTF!)
-    # Facing -Y in Blender = facing +Z in glTF/Three.js!
-    make_capsule("Torso_ShirtV", 0.065, 0.085, 0.24, m_shirt, loc=(0, -0.095, 0.36), scale=(1.0, 0.45, 1.0), parent=hips)
-    make_capsule("Torso_Tie", 0.028, 0.018, 0.28, m_tie, loc=(0, -0.128, 0.30), scale=(1.0, 0.35, 1.0), parent=hips)
-    # Neck
-    make_capsule("Neck", 0.056, 0.052, 0.10, m_skin, loc=(0, 0, 0.51), parent=hips)
+    # Tailored Suit Torso (child of Torso so upper body + arms + head lean forward realistically during crouch!)
+    make_capsule("Torso_Jacket", 0.145, 0.195, 0.46, m_suit, loc=(0, 0, 0.25), scale=(1.16, 0.72, 1.0), parent=torso)
+    make_capsule("Torso_CoatSkirt", 0.165, 0.148, 0.18, m_suit, loc=(0, 0, -0.02), scale=(1.12, 0.74, 1.0), parent=torso)
+    make_capsule("Torso_ShirtV", 0.065, 0.085, 0.24, m_shirt, loc=(0, -0.095, 0.36), scale=(1.0, 0.45, 1.0), parent=torso)
+    make_capsule("Torso_Tie", 0.028, 0.018, 0.28, m_tie, loc=(0, -0.128, 0.30), scale=(1.0, 0.35, 1.0), parent=torso)
+    make_capsule("Neck", 0.056, 0.052, 0.10, m_skin, loc=(0, 0, 0.51), parent=torso)
 
-    # Head Group (sculpted oval head + dark styled hair + subtle dark sunglasses!)
-    head = make_empty("Head", (0, 0, 0.55), hips)
+    # Head Group (child of Torso)
+    head = make_empty("Head", (0, 0, 0.55), torso)
     bm = bmesh.new()
     bmesh.ops.create_uvsphere(bm, u_segments=20, v_segments=14, radius=0.115)
     bmesh.ops.scale(bm, vec=(0.86, 0.96, 1.12), verts=bm.verts)
     h_obj = add_part_mesh("Head_Mesh", bm, m_skin, loc=(0, 0, 0.115), parent=head)
-    # Styled swept hair cap
     bm = bmesh.new()
     bmesh.ops.create_uvsphere(bm, u_segments=20, v_segments=12, radius=0.120)
     bmesh.ops.scale(bm, vec=(0.89, 1.00, 0.85), verts=bm.verts)
     hair_obj = add_part_mesh("Head_Hair", bm, m_hair, loc=(0, 0.012, 0.155), parent=head)
-    # Sleek executive sunglasses facing -Y (glTF +Z)
     bm = bmesh.new()
     bmesh.ops.create_cube(bm, size=1.0)
     bmesh.ops.scale(bm, vec=(0.145, 0.032, 0.038), verts=bm.verts)
     bmesh.ops.bevel(bm, geom=list(bm.edges), offset=0.008, segments=2, affect='EDGES', clamp_overlap=True)
     add_part_mesh("Head_Glasses", bm, m_shoe, loc=(0, -0.098, 0.125), parent=head)
 
-    # Left & Right Arms (pivoted cleanly at shoulder joints!)
+    # Left & Right Arms (children of Torso, pivoted cleanly at shoulder joints!)
     for side, sname in ((-1, "RightArm"), (1, "LeftArm")):
-        arm = make_empty(sname, (side * 0.245, 0.0, 0.43), hips)
-        # Shoulder pad + upper sleeve + forearm sleeve + white cuff + hand
+        arm = make_empty(sname, (side * 0.245, 0.0, 0.43), torso)
         make_capsule(f"{sname}_Upper", 0.054, 0.062, 0.30, m_suit, loc=(0, 0, -0.14), parent=arm)
         make_capsule(f"{sname}_Lower", 0.044, 0.052, 0.28, m_suit, loc=(0, -0.01, -0.40), parent=arm)
         make_capsule(f"{sname}_Cuff",  0.042, 0.044, 0.035, m_shirt, loc=(0, -0.01, -0.545), parent=arm)
         make_capsule(f"{sname}_Hand",  0.036, 0.038, 0.10, m_skin, loc=(0, -0.01, -0.60), scale=(0.82, 1.05, 1.0), parent=arm)
 
-    # Left & Right Legs (pivoted cleanly at hip joints!)
-    for side, sname in ((-1, "RightLeg"), (1, "LeftLeg")):
-        leg = make_empty(sname, (side * 0.105, 0.0, 0.0), hips)
-        make_capsule(f"{sname}_Thigh", 0.068, 0.084, 0.44, m_pants, loc=(0, 0, -0.22), parent=leg)
-        make_capsule(f"{sname}_Shin",  0.050, 0.064, 0.42, m_pants, loc=(0, 0, -0.64), parent=leg)
-        # Sculpted leather dress shoe pointing forward (-Y)
+    # Left & Right Articulated Legs: Hip -> Thigh -> Knee -> Shin -> Ankle -> Shoe (for REAL flat-footed Crouch!)
+    for side, prefix in ((-1, "Right"), (1, "Left")):
+        leg = make_empty(f"{prefix}Leg", (side * 0.105, 0.0, 0.0), hips)
+        make_capsule(f"{prefix}Leg_Thigh", 0.068, 0.084, 0.44, m_pants, loc=(0, 0, -0.22), parent=leg)
+        knee = make_empty(f"{prefix}Knee", (0.0, 0.0, -0.44), leg)
+        make_capsule(f"{prefix}Leg_Shin", 0.050, 0.066, 0.44, m_pants, loc=(0, 0, -0.22), parent=knee)
+        ankle = make_empty(f"{prefix}Ankle", (0.0, 0.0, -0.46), knee)
+        # Sculpted leather dress shoe planted flat at z = -0.04 below ankle (total leg 0.44 + 0.46 + 0.04 = 0.94m!)
         bm = bmesh.new()
         bmesh.ops.create_cube(bm, size=1.0)
         bmesh.ops.scale(bm, vec=(0.096, 0.25, 0.075), verts=bm.verts)
         bmesh.ops.bevel(bm, geom=list(bm.edges), offset=0.022, segments=3, affect='EDGES', clamp_overlap=True)
-        add_part_mesh(f"{sname}_Shoe", bm, m_shoe, loc=(0, -0.045, -0.90), parent=leg)
+        add_part_mesh(f"{prefix}Leg_Shoe", bm, m_shoe, loc=(0, -0.045, 0.0), parent=ankle)
 
     export_glb(os.path.join(OUT_DIR, "character_agent.glb"))
 
 if __name__ == "__main__":
-    build_tactical_knife()
-    build_sheriff_pistol()
-    build_gold_coin()
-    build_corporate_agent()
-    print("ALL 4 WEAPON/COIN/CHARACTER GLBS EXPORTED!")
+    import sys
+    if "--char-only" in sys.argv:
+        build_corporate_agent()
+        print("ARTICULATED CHARACTER GLB EXPORTED!")
+    else:
+        build_tactical_knife()
+        build_sheriff_pistol()
+        build_gold_coin()
+        build_corporate_agent()
+        print("ALL 4 WEAPON/COIN/CHARACTER GLBS EXPORTED!")

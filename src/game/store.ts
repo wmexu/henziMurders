@@ -1,17 +1,23 @@
 import { create } from 'zustand';
 import {
+  ACCESSORY_CYCLE,
+  AccessoryType,
+  ActiveSlot,
+  AppScreen,
   BulletTracer,
   CameraMode,
   CoinItem,
   DroppedGun,
+  FireSpot,
   GraphicsQuality,
-  KillFeedItem,
   Operative,
   Role,
   RoundPhase,
+  RoundStatRow,
+  ServerConfig,
   ThrownKnife,
 } from './types';
-import { BOT_NAMES, COIN_SPAWNS, SPAWN_POINTS, SUIT_ACCENTS, WAYPOINTS } from './mapData';
+import { BOT_NAMES, COIN_SPAWNS, FIRE_SPAWN_POINTS, SPAWN_POINTS, SUIT_ACCENTS, WAYPOINTS } from './mapData';
 import { soundEngine } from './sound';
 
 export interface LobbyMember {
@@ -24,69 +30,133 @@ export interface LobbyMember {
 export interface SyncedRoundPayload {
   roles: Record<string, Role>;
   spawns: Record<string, [number, number, number]>;
-  fillBots: boolean;
+  slots: Record<string, number>;
+  roundDuration: number;
   bots: Operative[];
 }
 
 interface GameStore {
-  phase: RoundPhase;
+  // Navigation & Server Browser
+  screen: AppScreen;
+  publicServers: ServerConfig[];
+  activeServer: ServerConfig;
+  sceneReady: boolean;
+
+  // Player Profile & Settings (100% real working settings!)
   playerId: string;
   playerJoinedAt: number;
   playerName: string;
   playerAccent: string;
+  playerAccessory: AccessoryType;
+  masterVolume: number;      // 0..10
+  mouseSensitivity: number;  // 1..10
+  fov: number;               // 60 | 66 | 75 | 85
+  cameraMode: CameraMode;
+  graphicsQuality: GraphicsQuality;
+  escapeMenuOpen: boolean;
+  pointerLocked: boolean;
+  freeCursor: boolean;
+  wantsFullscreen: boolean;
+  playerCrouching: boolean;
+
+  // Round & Gameplay State
+  phase: RoundPhase;
+  phaseTimer: number;             // countdown for disco (10s), blackout (1.5s), round_over (3s)
+  roundDuration: number;
+  roundTimeLeft: number;
+  roundStartedAt: number;
+  weaponsUnlockIn: number;        // 5s countdown after round start
+  itemsUnlocked: boolean;
   playerRole: Role;
-  preferredRole: Role | 'random';
-  fillWithBots: boolean;
   playerAlive: boolean;
+  playerSurvivedSec: number;
   playerPos: [number, number, number];
   playerYaw: number;
   playerPitch: number;
-  weaponEquipped: boolean;
+  weaponEquipped: boolean;        // Roblox hotbar Slot [1] toggle (starts false!)
+  activeSlot: ActiveSlot;         // 'none' | 'weapon' (1) | 'extinguisher' (2)
+  hasExtinguisher: boolean;       // Pickable ONLY during active fire emergency!
+  isSprayingExtinguisher: boolean;
+  spectateTargetId: string | null;
+
+  // Interactive Office Fire Emergency (10 dense fires over 5s, 5s extinguish each, 10s burn death!)
+  fireAlarmActive: boolean;
+  fireElapsed: number;
+  fires: FireSpot[];
+  fireBurnLevel: number;          // 0..1 (10s standing in fire -> orange vignette -> death!)
+
   coinsCollected: number;
   totalScore: number;
-  roundTimeLeft: number;
   roundWinner: 'innocents' | 'murderer' | null;
   roundReason: string;
+  roundStats: RoundStatRow[];
   attackCooldownUntil: number;
   throwCooldownUntil: number;
   damageFlash: number;
-  pointerLocked: boolean;
-  cameraMode: CameraMode;
-  graphicsQuality: GraphicsQuality;
+  respawnNonce: number;
 
   // Realtime Multiplayer State
-  roomCode: string;
   onlineConnected: boolean;
   onlineCount: number;
   pingMs: number | null;
   lobbyMembers: LobbyMember[];
   hostId: string;
+  slotMap: Record<string, number>; // Host-authoritative join-order slot per playerId (0..11) -> 100% identical skins everywhere!
 
   operatives: Operative[];
   coins: CoinItem[];
   droppedGun: DroppedGun;
   thrownKnives: ThrownKnife[];
   tracers: BulletTracer[];
-  killFeed: KillFeedItem[];
 
   // Actions
+  setScreen: (screen: AppScreen) => void;
+  setSceneReady: (ready: boolean) => void;
+  setPublicServers: (servers: ServerConfig[]) => void;
   setPlayerName: (name: string) => void;
-  setPreferredRole: (r: Role | 'random') => void;
-  toggleFillWithBots: () => void;
-  setRoomCode: (code: string) => void;
+  setMasterVolume: (step: number) => void;
+  setMouseSensitivity: (step: number) => void;
+  setFov: (fov: number) => void;
+  setCameraMode: (mode: CameraMode) => void;
+  toggleCameraMode: () => void;
+  setGraphicsQuality: (q: GraphicsQuality) => void;
+  toggleGraphicsQuality: () => void;
+  setEscapeMenuOpen: (open: boolean) => void;
+  setPointerLocked: (locked: boolean) => void;
+  setFreeCursor: (free: boolean) => void;
+  setWantsFullscreen: (wants: boolean) => void;
+  setPlayerCrouching: (crouching: boolean) => void;
+  toggleCrouch: () => void;
   setOnlineStatus: (connected: boolean, count: number) => void;
   setPingMs: (ms: number | null) => void;
   setLobbyMembers: (members: LobbyMember[]) => void;
-  setPointerLocked: (locked: boolean) => void;
-  toggleCameraMode: () => void;
-  toggleGraphicsQuality: () => void;
-  toggleWeaponEquipped: () => void;
+  applyAuthoritativeSlots: (slots: Record<string, number>) => void;
+
+  joinServer: (cfg: ServerConfig, isCreator?: boolean) => void;
+  leaveServer: () => void;
+  respawnLocalPlayer: () => void;
+  toggleInventorySlot1: () => void;
+  toggleInventorySlot2: () => void;
+  setSprayingExtinguisher: (spraying: boolean) => void;
+  triggerFireAlarm: (remote?: boolean) => void;
+  pickupExtinguisher: () => void;
+  damageFire: (fireId: string, amount: number) => { health: number; extinguished: boolean } | null;
+  syncFireState: (fireId: string, health: number, extinguished: boolean) => void;
+  clearFireEmergency: () => void;
+  cycleSpectateTarget: (dir: 1 | -1) => void;
   setPlayerTransform: (pos: [number, number, number], yaw: number, pitch: number) => void;
+
+  // Synced MM2 Phase Transitions
+  startDiscoLobby: (syncedBots?: Operative[]) => void;
+  triggerBlackout: () => void;
   buildRoundPayload: () => SyncedRoundPayload;
   applySyncedRoundStart: (payload: SyncedRoundPayload) => void;
-  startRound: () => SyncedRoundPayload;
-  returnToMenu: () => void;
-  tickRound: (dt: number) => void;
+
+  tickGameLoop: (dt: number, callbacks?: {
+    onHostStartBlackout?: () => void;
+    onHostStartRound?: (payload: SyncedRoundPayload) => void;
+    onHostStartDisco?: () => void;
+  }) => void;
   collectCoin: (coinId: string, remote?: boolean) => void;
   pickupDroppedGun: (pickerId?: string, pickerName?: string) => void;
   eliminateTarget: (targetId: string, killerName: string, method: 'knife' | 'gun' | 'thrown_knife') => void;
@@ -95,7 +165,6 @@ interface GameStore {
   spawnThrownKnife: (pos: [number, number, number], dir: [number, number, number], ownerId?: string) => void;
   setAttackCooldown: (ms: number) => void;
   setThrowCooldown: (ms: number) => void;
-  pushKillFeed: (text: string, accent?: KillFeedItem['accent']) => void;
   upsertRemoteOperative: (op: Partial<Operative> & { id: string }) => void;
   removeRemoteOperative: (id: string) => void;
   updateBots: (dt: number) => void;
@@ -106,82 +175,434 @@ const initialId = randomId();
 const initialJoinedAt = Date.now();
 const initialAccent = SUIT_ACCENTS[Math.floor(Math.random() * SUIT_ACCENTS.length)];
 
-const initialRoom = () => {
+const urlInviteCode = (() => {
   if (typeof window !== 'undefined') {
     const p = new URLSearchParams(window.location.search).get('room');
-    if (p) return p.toUpperCase().slice(0, 12);
+    if (p) return p.toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 12);
   }
-  return 'FLOOR24';
+  return null;
+})();
+
+const defaultServer: ServerConfig = {
+  code: urlInviteCode || 'FLOOR24',
+  name: urlInviteCode ? `Server ${urlInviteCode}` : 'Floor 24 Main',
+  isPublic: true,
+  maxPlayers: 8,
+  fillWithBots: true,
+  roundDuration: 180,
+  hostName: 'Agent Max',
+  playerCount: 1,
 };
 
+function computeStats(state: GameStore): RoundStatRow[] {
+  const elapsed = Math.max(0, Math.round((performance.now() - state.roundStartedAt) / 1000));
+  const rows: RoundStatRow[] = [
+    {
+      id: state.playerId,
+      name: state.playerName,
+      role: state.playerRole,
+      alive: state.playerAlive,
+      survivedSec: state.playerAlive ? elapsed : state.playerSurvivedSec,
+    },
+    ...state.operatives.map((o) => ({
+      id: o.id,
+      name: o.name,
+      role: o.role,
+      alive: o.alive,
+      survivedSec: o.alive ? elapsed : o.survivedSec ?? elapsed,
+    })),
+  ];
+  return rows.sort((a, b) => Number(b.alive) - Number(a.alive) || b.survivedSec - a.survivedSec);
+}
+
 export const useGameStore = create<GameStore>((set, get) => ({
-  phase: 'menu',
+  screen: urlInviteCode ? 'servers' : 'home',
+  publicServers: [],
+  activeServer: defaultServer,
+  sceneReady: false,
+
   playerId: initialId,
   playerJoinedAt: initialJoinedAt,
   playerName: 'Agent Max',
   playerAccent: initialAccent,
+  playerAccessory: ACCESSORY_CYCLE[0],
+  masterVolume: 7,
+  mouseSensitivity: 5,
+  fov: 66,
+  cameraMode: 'fps',
+  graphicsQuality: 'ultra',
+  escapeMenuOpen: false,
+  pointerLocked: false,
+  freeCursor: false,
+  wantsFullscreen: true,
+  playerCrouching: false,
+
+  phase: 'waiting_host',
+  phaseTimer: 0,
+  roundDuration: 180,
+  roundTimeLeft: 180,
+  roundStartedAt: performance.now(),
+  weaponsUnlockIn: 5,
+  itemsUnlocked: false,
   playerRole: 'innocent',
-  preferredRole: 'random',
-  fillWithBots: true,
   playerAlive: true,
+  playerSurvivedSec: 0,
   playerPos: [0.2, 0.0, 3.5],
   playerYaw: Math.PI,
   playerPitch: 0,
   weaponEquipped: false,
+  activeSlot: 'none',
+  hasExtinguisher: false,
+  isSprayingExtinguisher: false,
+  spectateTargetId: null,
+  fireAlarmActive: false,
+  fireElapsed: 0,
+  fires: [],
+  fireBurnLevel: 0,
   coinsCollected: 0,
   totalScore: 0,
-  roundTimeLeft: 180,
   roundWinner: null,
   roundReason: '',
+  roundStats: [],
   attackCooldownUntil: 0,
   throwCooldownUntil: 0,
   damageFlash: 0,
-  pointerLocked: false,
-  cameraMode: 'fps',
-  graphicsQuality: 'ultra',
+  respawnNonce: 0,
 
-  roomCode: initialRoom(),
   onlineConnected: false,
   onlineCount: 1,
   pingMs: null,
   lobbyMembers: [{ id: initialId, name: 'Agent Max', accent: initialAccent, joinedAt: initialJoinedAt }],
   hostId: initialId,
+  slotMap: { [initialId]: 0 },
 
   operatives: [],
   coins: COIN_SPAWNS.map((pos, idx) => ({ id: `coin_${idx}`, position: pos, collected: false })),
   droppedGun: { position: [0, 0.3, 0], active: false },
   thrownKnives: [],
   tracers: [],
-  killFeed: [],
 
+  setScreen: (screen) => set({ screen }),
+  setSceneReady: (sceneReady) => set({ sceneReady }),
+  setPublicServers: (publicServers) => set({ publicServers }),
   setPlayerName: (name) => set({ playerName: name.slice(0, 18) || 'Operative' }),
-  setPreferredRole: (preferredRole) => set({ preferredRole }),
-  toggleFillWithBots: () => set((s) => ({ fillWithBots: !s.fillWithBots })),
-  setRoomCode: (roomCode) => set({ roomCode: roomCode.toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 12) || 'FLOOR24' }),
+  setMasterVolume: (step) => {
+    const clamped = Math.max(0, Math.min(10, Math.round(step)));
+    soundEngine.setVolume(clamped / 10);
+    set({ masterVolume: clamped });
+  },
+  setMouseSensitivity: (step) => set({ mouseSensitivity: Math.max(1, Math.min(10, Math.round(step))) }),
+  setFov: (fov) => set({ fov }),
+  setCameraMode: (cameraMode) => set({ cameraMode }),
+  toggleCameraMode: () => set((s) => ({ cameraMode: s.cameraMode === 'fps' ? 'tps' : 'fps' })),
+  setGraphicsQuality: (graphicsQuality) => set({ graphicsQuality }),
+  toggleGraphicsQuality: () => set((s) => ({ graphicsQuality: s.graphicsQuality === 'ultra' ? 'balanced' : 'ultra' })),
+  setEscapeMenuOpen: (escapeMenuOpen) => set({ escapeMenuOpen }),
+  setPointerLocked: (pointerLocked) => set({ pointerLocked }),
+  setFreeCursor: (freeCursor) => set({ freeCursor }),
+  setWantsFullscreen: (wantsFullscreen) => set({ wantsFullscreen }),
+  setPlayerCrouching: (playerCrouching) => set({ playerCrouching }),
+  toggleCrouch: () => set((s) => ({ playerCrouching: !s.playerCrouching })),
   setOnlineStatus: (onlineConnected, onlineCount) => set({ onlineConnected, onlineCount }),
   setPingMs: (pingMs) => set({ pingMs }),
   setLobbyMembers: (members) => {
     const sorted = [...members].sort((a, b) => a.joinedAt - b.joinedAt || a.id.localeCompare(b.id));
-    const hostId = sorted[0]?.id || get().playerId;
-    set({ lobbyMembers: sorted, hostId, onlineCount: Math.max(1, sorted.length) });
-  },
-  setPointerLocked: (pointerLocked) => set({ pointerLocked }),
-  toggleCameraMode: () => set((s) => ({ cameraMode: s.cameraMode === 'fps' ? 'tps' : 'fps' })),
-  toggleGraphicsQuality: () => set((s) => ({ graphicsQuality: s.graphicsQuality === 'ultra' ? 'balanced' : 'ultra' })),
-  toggleWeaponEquipped: () =>
-    set((s) => {
-      if (s.playerRole === 'innocent' || !s.playerAlive) return s;
-      return { weaponEquipped: !s.weaponEquipped };
-    }),
-  setPlayerTransform: (playerPos, playerYaw, playerPitch) => set({ playerPos, playerYaw, playerPitch }),
+    const state = get();
+    const hostId = sorted[0]?.id || state.playerId;
+    const isHost = hostId === state.playerId;
 
-  pushKillFeed: (text, accent = 'neutral') =>
+    // Build / preserve stable join-order slot assignments (Host is single source of truth!)
+    const nextSlots: Record<string, number> = { ...state.slotMap };
+    const activeIds = new Set(sorted.map((m) => m.id));
+    // Clean up departed players from slotMap so rejoining or new players take free slots cleanly
+    for (const k of Object.keys(nextSlots)) {
+      if (!activeIds.has(k)) delete nextSlots[k];
+    }
+
+    if (isHost || Object.keys(nextSlots).length === 0) {
+      const used = new Set(Object.values(nextSlots));
+      for (const m of sorted) {
+        if (nextSlots[m.id] === undefined) {
+          let slot = 0;
+          while (used.has(slot)) slot++;
+          nextSlots[m.id] = slot;
+          used.add(slot);
+        }
+      }
+    }
+
+    const mySlot = nextSlots[state.playerId] ?? Math.max(0, sorted.findIndex((m) => m.id === state.playerId));
+    const myAcc = ACCESSORY_CYCLE[mySlot % ACCESSORY_CYCLE.length];
+
+    const updatedOps = state.operatives.map((o) => {
+      if (o.isBot) return o;
+      const slot = nextSlots[o.id];
+      if (slot === undefined) return o;
+      return { ...o, accessory: ACCESSORY_CYCLE[slot % ACCESSORY_CYCLE.length] };
+    });
+
+    set({
+      lobbyMembers: sorted,
+      hostId,
+      slotMap: nextSlots,
+      onlineCount: Math.max(1, sorted.length),
+      playerAccessory: myAcc,
+      operatives: updatedOps,
+    });
+  },
+
+  applyAuthoritativeSlots: (slots) => {
+    const state = get();
+    const mySlot = slots[state.playerId];
+    const myAcc =
+      mySlot !== undefined ? ACCESSORY_CYCLE[mySlot % ACCESSORY_CYCLE.length] : state.playerAccessory;
+
+    const updatedOps = state.operatives.map((o) => {
+      if (o.isBot) return o;
+      const sIdx = slots[o.id];
+      if (sIdx === undefined) return o;
+      return { ...o, accessory: ACCESSORY_CYCLE[sIdx % ACCESSORY_CYCLE.length] };
+    });
+
+    set({
+      slotMap: { ...slots },
+      playerAccessory: myAcc,
+      operatives: updatedOps,
+    });
+  },
+
+  joinServer: (cfg, isCreator = false) => {
+    soundEngine.stopAllLoops();
+    // Give the actual Server Creator a clean 60s Host priority against minor PC clock skew!
+    const joinedNow = isCreator ? Date.now() - 60000 : Date.now();
+    const pid = get().playerId;
+    set({
+      screen: 'in_server',
+      activeServer: cfg,
+      playerJoinedAt: joinedNow,
+      slotMap: { [pid]: 0 },
+      playerAccessory: ACCESSORY_CYCLE[0],
+      roundDuration: cfg.roundDuration,
+      roundTimeLeft: cfg.roundDuration,
+      sceneReady: false,
+      phase: 'waiting_host',
+      phaseTimer: 0,
+      itemsUnlocked: false,
+      weaponEquipped: false,
+      activeSlot: 'none',
+      hasExtinguisher: false,
+      isSprayingExtinguisher: false,
+      spectateTargetId: null,
+      fireAlarmActive: false,
+      fireElapsed: 0,
+      fires: [],
+      fireBurnLevel: 0,
+      playerAlive: true,
+      playerRole: 'innocent',
+      playerPos: [0.2, 0.0, 3.5],
+      escapeMenuOpen: false,
+      freeCursor: false,
+      wantsFullscreen: true,
+      playerCrouching: false,
+      operatives: [],
+      droppedGun: { position: [0, 0.3, 0], active: false },
+      thrownKnives: [],
+      tracers: [],
+      respawnNonce: get().respawnNonce + 1,
+    });
+  },
+
+  leaveServer: () => {
+    soundEngine.stopAllLoops();
+    if (typeof document !== 'undefined') {
+      if (document.pointerLockElement) {
+        document.exitPointerLock?.();
+      }
+      if (document.fullscreenElement) {
+        document.exitFullscreen?.().catch?.(() => {});
+      }
+    }
+    set({
+      screen: 'servers',
+      sceneReady: false,
+      escapeMenuOpen: false,
+      pointerLocked: false,
+      freeCursor: false,
+      wantsFullscreen: false,
+      playerCrouching: false,
+      phase: 'waiting_host',
+      operatives: [],
+      weaponEquipped: false,
+      activeSlot: 'none',
+      hasExtinguisher: false,
+      isSprayingExtinguisher: false,
+      spectateTargetId: null,
+      fireAlarmActive: false,
+      fireElapsed: 0,
+      fires: [],
+      fireBurnLevel: 0,
+      itemsUnlocked: false,
+    });
+  },
+
+  respawnLocalPlayer: () => {
+    const sp = SPAWN_POINTS[Math.floor(Math.random() * SPAWN_POINTS.length)];
     set((s) => ({
-      killFeed: [
-        { id: randomId(), text, accent, timestamp: performance.now() },
-        ...s.killFeed.slice(0, 4),
-      ],
-    })),
+      playerPos: [sp[0], 0.0, sp[2]],
+      playerCrouching: false,
+      respawnNonce: s.respawnNonce + 1,
+      escapeMenuOpen: false,
+      freeCursor: false,
+    }));
+  },
+
+  toggleInventorySlot1: () =>
+    set((s) => {
+      if (!s.playerAlive || !s.itemsUnlocked || s.playerRole === 'innocent' || s.phase !== 'playing') {
+        return s;
+      }
+      const nextWeapon = s.activeSlot !== 'weapon';
+      if (s.isSprayingExtinguisher) soundEngine.setExtinguisherSpraying(false);
+      return {
+        weaponEquipped: nextWeapon,
+        activeSlot: nextWeapon ? 'weapon' : 'none',
+        isSprayingExtinguisher: false,
+      };
+    }),
+
+  toggleInventorySlot2: () =>
+    set((s) => {
+      if (!s.playerAlive || !s.hasExtinguisher || !s.fireAlarmActive) return s;
+      const nextExt = s.activeSlot !== 'extinguisher';
+      if (!nextExt) soundEngine.setExtinguisherSpraying(false);
+      return {
+        weaponEquipped: false,
+        activeSlot: nextExt ? 'extinguisher' : 'none',
+        isSprayingExtinguisher: false,
+      };
+    }),
+
+  setSprayingExtinguisher: (spraying) => {
+    const s = get();
+    const canSpray = Boolean(spraying && s.playerAlive && s.fireAlarmActive && s.activeSlot === 'extinguisher');
+    soundEngine.setExtinguisherSpraying(canSpray);
+    if (s.isSprayingExtinguisher !== canSpray) {
+      set({ isSprayingExtinguisher: canSpray });
+    }
+  },
+
+  triggerFireAlarm: (_remote = false) => {
+    const s = get();
+    if (s.fireAlarmActive) return;
+    const fires: FireSpot[] = FIRE_SPAWN_POINTS.map((pos, idx) => ({
+      id: `fire_${idx}`,
+      position: pos,
+      spawnDelay: idx * 0.5, // 10 fires spawn gradually over 5.0 seconds (0.0s .. 4.5s)!
+      ignited: idx === 0,
+      health: 5.0,
+      maxHealth: 5.0,
+      extinguished: false,
+    }));
+    soundEngine.startFireEmergency();
+    set({
+      fireAlarmActive: true,
+      fireElapsed: 0,
+      fires,
+      fireBurnLevel: 0,
+    });
+  },
+
+  pickupExtinguisher: () => {
+    const s = get();
+    if (!s.fireAlarmActive || !s.playerAlive) return;
+    soundEngine.playAlarmPullClick();
+    set({
+      hasExtinguisher: true,
+      activeSlot: 'extinguisher',
+      weaponEquipped: false,
+      isSprayingExtinguisher: false,
+    });
+  },
+
+  damageFire: (fireId, amount) => {
+    const s = get();
+    if (!s.fireAlarmActive) return null;
+    const target = s.fires.find((f) => f.id === fireId && f.ignited && !f.extinguished);
+    if (!target) return null;
+    const nextHealth = Math.max(0, target.health - amount);
+    const nowOut = nextHealth <= 0.01;
+    const nextFires = s.fires.map((f) =>
+      f.id === fireId ? { ...f, health: nowOut ? 0 : nextHealth, extinguished: nowOut } : f
+    );
+    if (nowOut) {
+      soundEngine.playFireExtinguishedChime();
+    }
+    const allOut = nextFires.every((f) => f.extinguished);
+    if (allOut) {
+      soundEngine.stopFireEmergency();
+      set({
+        fireAlarmActive: false,
+        fireElapsed: 0,
+        fires: [],
+        fireBurnLevel: 0,
+        hasExtinguisher: false,
+        isSprayingExtinguisher: false,
+        activeSlot: s.activeSlot === 'extinguisher' ? 'none' : s.activeSlot,
+      });
+    } else {
+      set({ fires: nextFires });
+    }
+    return { health: nowOut ? 0 : nextHealth, extinguished: nowOut };
+  },
+
+  syncFireState: (fireId, health, extinguished) => {
+    const s = get();
+    if (!s.fireAlarmActive) return;
+    const nextFires = s.fires.map((f) =>
+      f.id === fireId ? { ...f, health: Math.min(f.health, health), extinguished: f.extinguished || extinguished } : f
+    );
+    if (nextFires.every((f) => f.extinguished)) {
+      soundEngine.stopFireEmergency();
+      set({
+        fireAlarmActive: false,
+        fireElapsed: 0,
+        fires: [],
+        fireBurnLevel: 0,
+        hasExtinguisher: false,
+        isSprayingExtinguisher: false,
+        activeSlot: s.activeSlot === 'extinguisher' ? 'none' : s.activeSlot,
+      });
+    } else {
+      set({ fires: nextFires });
+    }
+  },
+
+  clearFireEmergency: () => {
+    soundEngine.stopFireEmergency();
+    set((s) => ({
+      fireAlarmActive: false,
+      fireElapsed: 0,
+      fires: [],
+      fireBurnLevel: 0,
+      hasExtinguisher: false,
+      isSprayingExtinguisher: false,
+      activeSlot: s.activeSlot === 'extinguisher' ? 'none' : s.activeSlot,
+    }));
+  },
+
+  cycleSpectateTarget: (dir) => {
+    const s = get();
+    const aliveOps = s.operatives.filter((o) => o.alive);
+    if (aliveOps.length === 0) {
+      set({ spectateTargetId: null });
+      return;
+    }
+    const curIdx = aliveOps.findIndex((o) => o.id === s.spectateTargetId);
+    const nextIdx = curIdx === -1 ? 0 : (curIdx + dir + aliveOps.length) % aliveOps.length;
+    set({ spectateTargetId: aliveOps[nextIdx].id });
+  },
+
+  setPlayerTransform: (playerPos, playerYaw, playerPitch) => set({ playerPos, playerYaw, playerPitch }),
 
   addTracer: (from, to) =>
     set((s) => ({
@@ -205,55 +626,157 @@ export const useGameStore = create<GameStore>((set, get) => ({
   setAttackCooldown: (ms) => set({ attackCooldownUntil: performance.now() + ms }),
   setThrowCooldown: (ms) => set({ throwCooldownUntil: performance.now() + ms }),
 
+  startDiscoLobby: (syncedBots) => {
+    soundEngine.stopFireEmergency();
+    soundEngine.startDiscoMusic();
+    set((s) => {
+      const isHost = !s.onlineConnected || s.hostId === s.playerId;
+      const humanOps = s.operatives
+        .filter((o) => !o.isBot)
+        .map((o) => ({
+          ...o,
+          alive: true,
+          role: 'innocent' as Role,
+          weaponEquipped: false,
+          holdingExtinguisher: false,
+          sprayingExtinguisher: false,
+        }));
+
+      let botOps: Operative[] = [];
+
+      if (syncedBots) {
+        // Guest receives the EXACT authoritative bot list (names, skins, ties, positions) from Host!
+        botOps = syncedBots.map((b) => ({
+          ...b,
+          alive: true,
+          role: 'innocent' as Role,
+          weaponEquipped: false,
+          holdingExtinguisher: false,
+          sprayingExtinguisher: false,
+        }));
+      } else if (isHost && s.activeServer.fillWithBots) {
+        const existingBots = s.operatives.filter((o) => o.isBot);
+        const totalHumans = Math.max(1, s.lobbyMembers.length);
+        const botsCount = Math.max(0, Math.min(s.activeServer.maxPlayers, 6) - totalHumans);
+
+        // Find free accessory slots NOT occupied by human players so everyone in the room has a distinct skin!
+        const usedHumanSlots = new Set(Object.values(s.slotMap));
+        const freeSlots: number[] = [];
+        for (let slot = 0; slot < 12; slot++) {
+          if (!usedHumanSlots.has(slot)) freeSlots.push(slot);
+        }
+
+        const shuffled = [...SPAWN_POINTS].sort(() => Math.random() - 0.5);
+        botOps = Array.from({ length: botsCount }).map((_, i) => {
+          const prev = existingBots.find((b) => b.id === `bot_${i}`);
+          const sp = prev ? prev.position : shuffled[(i + 1) % shuffled.length];
+          const botSlot = freeSlots[i] ?? totalHumans + i;
+          return {
+            id: `bot_${i}`,
+            name: BOT_NAMES[i % BOT_NAMES.length],
+            role: 'innocent' as Role,
+            isBot: true,
+            alive: true,
+            position: [sp[0], 0, sp[2]] as [number, number, number],
+            yaw: prev ? prev.yaw : Math.random() * Math.PI * 2,
+            speed: 0,
+            weaponEquipped: false,
+            holdingExtinguisher: false,
+            sprayingExtinguisher: false,
+            accessory: ACCESSORY_CYCLE[botSlot % ACCESSORY_CYCLE.length],
+            suitAccent: SUIT_ACCENTS[(i + 1) % SUIT_ACCENTS.length],
+            targetWaypoint: prev?.targetWaypoint ?? i % WAYPOINTS.length,
+            attackCooldown: 10,
+            swingAnim: 0,
+            survivedSec: 0,
+          };
+        });
+      }
+
+      return {
+        phase: 'disco_lobby',
+        phaseTimer: 10.0,
+        playerAlive: true,
+        playerRole: 'innocent',
+        itemsUnlocked: false,
+        weaponEquipped: false,
+        activeSlot: 'none',
+        hasExtinguisher: false,
+        isSprayingExtinguisher: false,
+        spectateTargetId: null,
+        fireAlarmActive: false,
+        fireElapsed: 0,
+        fires: [],
+        fireBurnLevel: 0,
+        weaponsUnlockIn: 5,
+        droppedGun: { position: [0, 0.3, 0], active: false },
+        thrownKnives: [],
+        tracers: [],
+        roundWinner: null,
+        roundReason: '',
+        operatives: [...humanOps, ...botOps],
+      };
+    });
+  },
+
+  triggerBlackout: () => {
+    soundEngine.stopAllLoops();
+    soundEngine.playPowerDown();
+    set({
+      phase: 'blackout',
+      phaseTimer: 1.5,
+      itemsUnlocked: false,
+      weaponEquipped: false,
+      activeSlot: 'none',
+      hasExtinguisher: false,
+      isSprayingExtinguisher: false,
+      fireAlarmActive: false,
+      fires: [],
+      fireBurnLevel: 0,
+    });
+  },
+
   buildRoundPayload: () => {
     const state = get();
-    const humans = state.lobbyMembers.length > 0
-      ? state.lobbyMembers
-      : [{ id: state.playerId, name: state.playerName, accent: state.playerAccent, joinedAt: state.playerJoinedAt }];
+    const humans =
+      state.lobbyMembers.length > 0
+        ? state.lobbyMembers
+        : [{ id: state.playerId, name: state.playerName, accent: state.playerAccent, joinedAt: state.playerJoinedAt }];
 
     const humanIds = humans.map((h) => h.id);
     const totalHumans = humanIds.length;
-    const botsCount = state.fillWithBots ? Math.max(0, 6 - totalHumans) : totalHumans < 2 ? 3 : 0;
+    const fillBots = state.activeServer.fillWithBots;
+    const targetSize = Math.min(state.activeServer.maxPlayers, 6);
+    const botsCount = fillBots ? Math.max(0, targetSize - totalHumans) : totalHumans < 2 ? 3 : 0;
 
-    // Assign roles across all real humans + bots (1 Murderer, 1 Sheriff, rest Innocents)
     const roles: Record<string, Role> = {};
     const spawns: Record<string, [number, number, number]> = {};
     const shuffledSpawns = [...SPAWN_POINTS].sort(() => Math.random() - 0.5);
 
-    // If solo with preferredRole chosen, honor it; in multiplayer, randomize fairly (unless host explicitly picked)
-    const allIds = [...humanIds];
     const botIds: string[] = [];
-    for (let i = 0; i < botsCount; i++) {
-      const bid = `bot_${i}`;
-      botIds.push(bid);
-      allIds.push(bid);
-    }
+    for (let i = 0; i < botsCount; i++) botIds.push(`bot_${i}`);
+    const allIds = [...humanIds, ...botIds];
 
-    const pool = [...allIds].sort(() => Math.random() - 0.5);
-    let murdererId: string;
-    let sheriffId: string;
-
-    if (totalHumans === 1 && state.preferredRole === 'murderer') {
-      murdererId = state.playerId;
-      sheriffId = pool.find((id) => id !== murdererId) || botIds[0] || state.playerId;
-    } else if (totalHumans === 1 && state.preferredRole === 'sheriff') {
-      sheriffId = state.playerId;
-      murdererId = pool.find((id) => id !== sheriffId) || botIds[0] || state.playerId;
-    } else if (totalHumans === 1 && state.preferredRole === 'innocent') {
-      const nonMe = pool.filter((id) => id !== state.playerId);
-      murdererId = nonMe[0] || state.playerId;
-      sheriffId = nonMe[1] || nonMe[0] || state.playerId;
-    } else {
-      // Fair random roles prioritizing human players for Murderer & Sheriff when >= 2 humans are online!
-      const humanPool = [...humanIds].sort(() => Math.random() - 0.5);
-      murdererId = humanPool[0];
-      sheriffId = humanPool[1] || botIds[0] || humanPool[0];
-    }
+    // Fairly distribute 1 Murderer + 1 Sheriff (preferring human players when >= 2 humans!)
+    const humanPool = [...humanIds].sort(() => Math.random() - 0.5);
+    const allPool = [...allIds].sort(() => Math.random() - 0.5);
+    const murdererId = totalHumans >= 2 ? humanPool[0] : allPool[0];
+    const sheriffId =
+      totalHumans >= 2
+        ? humanPool[1]
+        : allPool.find((id) => id !== murdererId) || allPool[0];
 
     allIds.forEach((id, idx) => {
       roles[id] = id === murdererId ? 'murderer' : id === sheriffId ? 'sheriff' : 'innocent';
       spawns[id] = shuffledSpawns[idx % shuffledSpawns.length];
     });
+
+    // Assign deterministic non-overlapping accessory slots to bots based on Host's authoritative slotMap!
+    const usedHumanSlots = new Set(Object.values(state.slotMap));
+    const freeSlots: number[] = [];
+    for (let slot = 0; slot < 12; slot++) {
+      if (!usedHumanSlots.has(slot)) freeSlots.push(slot);
+    }
 
     const bots: Operative[] = botIds.map((bid, i) => {
       const sp = spawns[bid];
@@ -266,6 +789,7 @@ export const useGameStore = create<GameStore>((set, get) => ({
           bestWp = idx;
         }
       });
+      const botSlot = freeSlots[i] ?? totalHumans + i;
       return {
         id: bid,
         name: BOT_NAMES[i % BOT_NAMES.length],
@@ -276,26 +800,40 @@ export const useGameStore = create<GameStore>((set, get) => ({
         yaw: Math.random() * Math.PI * 2,
         speed: 0,
         weaponEquipped: false,
+        accessory: ACCESSORY_CYCLE[botSlot % ACCESSORY_CYCLE.length],
         suitAccent: SUIT_ACCENTS[(i + 1) % SUIT_ACCENTS.length],
         targetWaypoint: bestWp,
-        attackCooldown: 4.5 + Math.random() * 4,
+        attackCooldown: 7.0 + Math.random() * 4,
         swingAnim: 0,
+        survivedSec: 0,
       };
     });
 
-    return { roles, spawns, fillBots: state.fillWithBots, bots };
+    return {
+      roles,
+      spawns,
+      slots: { ...state.slotMap },
+      roundDuration: state.activeServer.roundDuration,
+      bots,
+    };
   },
 
   applySyncedRoundStart: (payload) => {
+    soundEngine.stopAllLoops();
+    soundEngine.playLightsSnapOn();
     const state = get();
+    const activeSlots = payload.slots && Object.keys(payload.slots).length > 0 ? payload.slots : state.slotMap;
+    const mySlot = activeSlots[state.playerId];
+    const myAcc =
+      mySlot !== undefined ? ACCESSORY_CYCLE[mySlot % ACCESSORY_CYCLE.length] : state.playerAccessory;
     const myRole: Role = payload.roles[state.playerId] || 'innocent';
     const mySpawn = payload.spawns[state.playerId] || SPAWN_POINTS[0];
 
-    // Build live remote human operatives from Presence + synced spawns/roles
     const remotes: Operative[] = state.lobbyMembers
       .filter((m) => m.id !== state.playerId)
-      .map((m) => {
+      .map((m, idx) => {
         const sp = payload.spawns[m.id] || SPAWN_POINTS[1];
+        const slot = activeSlots[m.id] ?? idx + 1;
         return {
           id: m.id,
           name: m.name,
@@ -306,54 +844,54 @@ export const useGameStore = create<GameStore>((set, get) => ({
           yaw: Math.PI,
           speed: 0,
           weaponEquipped: false,
+          accessory: ACCESSORY_CYCLE[slot % ACCESSORY_CYCLE.length],
           suitAccent: m.accent,
+          survivedSec: 0,
         };
       });
 
     soundEngine.playRoleReveal(myRole);
 
-    set({
+    set((s) => ({
       phase: 'role_reveal',
+      phaseTimer: 2.6,
+      slotMap: { ...activeSlots },
+      playerAccessory: myAcc,
       playerRole: myRole,
       playerAlive: true,
+      playerCrouching: false,
+      playerSurvivedSec: 0,
       playerPos: [mySpawn[0], 0.0, mySpawn[2]],
       playerYaw: Math.atan2(-mySpawn[0], -mySpawn[2]),
       playerPitch: 0,
-      weaponEquipped: myRole !== 'innocent',
+      respawnNonce: s.respawnNonce + 1,
+      // Weapons stay locked for 5s and NEVER auto-equip (must press [1] like Roblox!)
+      itemsUnlocked: false,
+      weaponsUnlockIn: 5.0,
+      weaponEquipped: false,
+      activeSlot: 'none',
+      hasExtinguisher: false,
+      isSprayingExtinguisher: false,
+      spectateTargetId: null,
+      fireAlarmActive: false,
+      fireElapsed: 0,
+      fires: [],
+      fireBurnLevel: 0,
       coinsCollected: 0,
-      roundTimeLeft: 180,
+      roundDuration: payload.roundDuration,
+      roundTimeLeft: payload.roundDuration,
+      roundStartedAt: performance.now(),
       roundWinner: null,
       roundReason: '',
+      roundStats: [],
       damageFlash: 0,
       operatives: [...remotes, ...payload.bots],
       coins: COIN_SPAWNS.map((pos, idx) => ({ id: `coin_${idx}`, position: pos, collected: false })),
       droppedGun: { position: [0, 0.3, 0], active: false },
       thrownKnives: [],
       tracers: [],
-      killFeed: [
-        {
-          id: randomId(),
-          text: `Floor 24 Match Started — ${remotes.length + 1} Players${payload.bots.length ? ` + ${payload.bots.length} Bots` : ''}`,
-          accent: 'gold',
-          timestamp: performance.now(),
-        },
-      ],
-    });
-
-    setTimeout(() => {
-      if (get().phase === 'role_reveal') {
-        set({ phase: 'playing' });
-      }
-    }, 2600);
+    }));
   },
-
-  startRound: () => {
-    const payload = get().buildRoundPayload();
-    get().applySyncedRoundStart(payload);
-    return payload;
-  },
-
-  returnToMenu: () => set({ phase: 'menu', pointerLocked: false }),
 
   collectCoin: (coinId, remote = false) => {
     const s = get();
@@ -367,7 +905,7 @@ export const useGameStore = create<GameStore>((set, get) => ({
     });
   },
 
-  pickupDroppedGun: (pickerId, pickerName) => {
+  pickupDroppedGun: (pickerId, _pickerName) => {
     const s = get();
     if (!s.droppedGun.active) return;
     const isLocal = !pickerId || pickerId === s.playerId;
@@ -375,29 +913,31 @@ export const useGameStore = create<GameStore>((set, get) => ({
     if (isLocal) {
       if (!s.playerAlive || s.playerRole !== 'innocent') return;
       soundEngine.playRoleReveal('sheriff');
+      // Goes into inventory Slot [1] (not forced equipped, user presses [1] or equips cleanly!)
       set({
         playerRole: 'sheriff',
-        weaponEquipped: true,
+        itemsUnlocked: true,
+        weaponEquipped: false,
         droppedGun: { ...s.droppedGun, active: false },
       });
-      get().pushKillFeed(`${s.playerName} recovered the Sheriff's Service Pistol!`, 'blue');
     } else {
       set({
         droppedGun: { ...s.droppedGun, active: false },
         operatives: s.operatives.map((o) =>
-          o.id === pickerId ? { ...o, role: 'sheriff', weaponEquipped: true } : o
+          o.id === pickerId ? { ...o, role: 'sheriff', weaponEquipped: false } : o
         ),
       });
-      get().pushKillFeed(`${pickerName || 'An operative'} recovered the Sheriff's Service Pistol!`, 'blue');
     }
   },
 
-  eliminateTarget: (targetId, killerName, method) => {
+  eliminateTarget: (targetId, killerName, _method) => {
     const s = get();
     const target = s.operatives.find((o) => o.id === targetId);
     if (!target || !target.alive) return;
 
     soundEngine.playElimination();
+    const survived = Math.max(0, Math.round((performance.now() - s.roundStartedAt) / 1000));
+
     let newDroppedGun = s.droppedGun;
     if (target.role === 'sheriff') {
       newDroppedGun = {
@@ -407,7 +947,9 @@ export const useGameStore = create<GameStore>((set, get) => ({
     }
 
     const updatedOps = s.operatives.map((o) =>
-      o.id === targetId ? { ...o, alive: false, speed: 0, deathTime: performance.now() } : o
+      o.id === targetId
+        ? { ...o, alive: false, speed: 0, weaponEquipped: false, deathTime: performance.now(), survivedSec: survived }
+        : o
     );
 
     const isSelfShotInnocent = killerName === s.playerName && s.playerRole === 'sheriff' && target.role === 'innocent';
@@ -419,42 +961,51 @@ export const useGameStore = create<GameStore>((set, get) => ({
     });
 
     if (target.role === 'murderer') {
-      get().pushKillFeed(`${killerName} eliminated the Murderer (${target.name})!`, 'blue');
+      const nextState = get();
       set({
         phase: 'round_over',
+        phaseTimer: 3.0,
         roundWinner: 'innocents',
-        roundReason: `${killerName} neutralized the Murderer on Floor 24.`,
+        roundReason: `${killerName} neutralized the Murderer.`,
+        roundStats: computeStats(nextState),
       });
       return;
     }
 
     if (isSelfShotInnocent) {
-      get().pushKillFeed(`Wrong target! ${s.playerName} shot an Innocent (${target.name}) and lost the badge!`, 'red');
+      const firstAlive = updatedOps.find((o) => o.alive);
+      soundEngine.setExtinguisherSpraying(false);
       set({
         playerAlive: false,
+        playerSurvivedSec: survived,
+        weaponEquipped: false,
+        activeSlot: 'none',
+        isSprayingExtinguisher: false,
+        spectateTargetId: firstAlive ? firstAlive.id : null,
         droppedGun: { position: [s.playerPos[0], 0.35, s.playerPos[2]], active: true },
         damageFlash: 1.0,
       });
       return;
     }
 
-    const verb = method === 'gun' ? 'shot' : method === 'thrown_knife' ? 'threw a knife at' : 'eliminated';
-    get().pushKillFeed(
-      target.role === 'sheriff'
-        ? `The Sheriff (${target.name}) was ${verb}! Pistol dropped!`
-        : `${target.name} was ${verb}.`,
-      target.role === 'sheriff' ? 'gold' : 'red'
-    );
+    // If the currently spectated operative just died, auto-switch to next alive player!
+    if (!s.playerAlive && s.spectateTargetId === targetId) {
+      const nextAlive = updatedOps.find((o) => o.alive);
+      set({ spectateTargetId: nextAlive ? nextAlive.id : null });
+    }
 
     const aliveNonMurderers =
       updatedOps.filter((o) => o.alive && o.role !== 'murderer').length +
       (get().playerAlive && s.playerRole !== 'murderer' ? 1 : 0);
 
     if (aliveNonMurderers === 0) {
+      const nextState = get();
       set({
         phase: 'round_over',
+        phaseTimer: 3.0,
         roundWinner: 'murderer',
-        roundReason: 'Every witness on Floor 24 has been silenced.',
+        roundReason: 'The Murderer eliminated every operative.',
+        roundStats: computeStats(nextState),
       });
     }
   },
@@ -463,45 +1014,47 @@ export const useGameStore = create<GameStore>((set, get) => ({
     const s = get();
     if (!s.playerAlive || s.phase !== 'playing') return;
     soundEngine.playElimination();
+    const survived = Math.max(0, Math.round((performance.now() - s.roundStartedAt) / 1000));
 
     let newDroppedGun = s.droppedGun;
     if (s.playerRole === 'sheriff') {
       newDroppedGun = { position: [s.playerPos[0], 0.35, s.playerPos[2]], active: true };
     }
 
+    const firstAlive = s.operatives.find((o) => o.alive);
+    soundEngine.setExtinguisherSpraying(false);
     set({
       playerAlive: false,
+      playerSurvivedSec: survived,
+      weaponEquipped: false,
+      activeSlot: 'none',
+      isSprayingExtinguisher: false,
+      spectateTargetId: firstAlive ? firstAlive.id : null,
       damageFlash: 1.0,
       droppedGun: newDroppedGun,
     });
 
-    get().pushKillFeed(`${s.playerName} was eliminated by ${killerName}!`, 'red');
-
     if (s.playerRole === 'murderer') {
+      const nextState = get();
       set({
         phase: 'round_over',
+        phaseTimer: 3.0,
         roundWinner: 'innocents',
-        roundReason: `${killerName} took down the Murderer!`,
+        roundReason: `${killerName} stopped the Murderer.`,
+        roundStats: computeStats(nextState),
       });
     } else {
+      // Only end round when ALL non-murderers (both players & bots) are eliminated — lets dead player spectate others!
       const aliveNonMurderers = s.operatives.filter((o) => o.alive && o.role !== 'murderer').length;
       if (aliveNonMurderers === 0) {
+        const nextState = get();
         set({
           phase: 'round_over',
+          phaseTimer: 3.0,
           roundWinner: 'murderer',
-          roundReason: 'The Murderer wiped out Floor 24.',
+          roundReason: `Eliminated by ${killerName}.`,
+          roundStats: computeStats(nextState),
         });
-      } else if (s.onlineCount <= 1) {
-        setTimeout(() => {
-          const cur = get();
-          if (cur.phase === 'playing' && !cur.playerAlive) {
-            set({
-              phase: 'round_over',
-              roundWinner: 'murderer',
-              roundReason: `You were eliminated by ${killerName} on Floor 24.`,
-            });
-          }
-        }, 2800);
       }
     }
   },
@@ -510,6 +1063,12 @@ export const useGameStore = create<GameStore>((set, get) => ({
     set((s) => {
       const idx = s.operatives.findIndex((o) => o.id === op.id);
       if (idx === -1) {
+        const slot = s.slotMap[op.id];
+        const derivedAcc =
+          op.accessory ??
+          (slot !== undefined
+            ? ACCESSORY_CYCLE[slot % ACCESSORY_CYCLE.length]
+            : ACCESSORY_CYCLE[0]);
         return {
           operatives: [
             ...s.operatives,
@@ -517,32 +1076,100 @@ export const useGameStore = create<GameStore>((set, get) => ({
               id: op.id,
               name: op.name || 'Operative',
               role: op.role || 'innocent',
-              isBot: false,
+              isBot: op.isBot ?? false,
               alive: op.alive ?? true,
               position: op.position || [0, 0, 3.5],
               yaw: op.yaw || 0,
               speed: op.speed || 0,
               weaponEquipped: op.weaponEquipped ?? false,
+              holdingExtinguisher: op.holdingExtinguisher ?? false,
+              sprayingExtinguisher: op.sprayingExtinguisher ?? false,
+              crouching: op.crouching ?? false,
+              accessory: derivedAcc,
               suitAccent: op.suitAccent || '#38bdf8',
+              survivedSec: 0,
             },
           ],
         };
       }
       const next = [...s.operatives];
-      next[idx] = { ...next[idx], ...op };
+      // Preserve existing valid name/accessory/suitAccent if incoming partial packet didn't specify them!
+      next[idx] = {
+        ...next[idx],
+        ...op,
+        name: op.name || next[idx].name,
+        accessory: op.accessory ?? next[idx].accessory,
+        suitAccent: op.suitAccent || next[idx].suitAccent,
+      };
       return { operatives: next };
     }),
 
   removeRemoteOperative: (id) =>
     set((s) => ({ operatives: s.operatives.filter((o) => o.id !== id) })),
 
-  tickRound: (dt) => {
+  tickGameLoop: (dt, callbacks) => {
     const s = get();
     const now = performance.now();
+    const isHost = !s.onlineConnected || s.hostId === s.playerId;
 
     const tracers = s.tracers.filter((t) => now - t.createdAt < 180);
     const damageFlash = Math.max(0, s.damageFlash - dt * 1.8);
 
+    // Tick Office Fire Emergency: ignite 10 fires over 5s + 10s fire burn vignette/death + fire roar audio!
+    if (s.fireAlarmActive) {
+      const nextElapsed = s.fireElapsed + dt;
+      let firesChanged = false;
+      let closestDist = 999;
+      let activeFireCount = 0;
+
+      const updatedFires = s.fires.map((f) => {
+        if (!f.ignited && !f.extinguished && nextElapsed >= f.spawnDelay) {
+          firesChanged = true;
+          return { ...f, ignited: true };
+        }
+        return f;
+      });
+
+      for (const f of updatedFires) {
+        if (f.ignited && !f.extinguished) {
+          activeFireCount++;
+          const d = Math.hypot(s.playerPos[0] - f.position[0], s.playerPos[2] - f.position[2]);
+          if (d < closestDist) closestDist = d;
+        }
+      }
+
+      soundEngine.updateFireAudio(activeFireCount / 10, closestDist);
+
+      // Standing directly inside fire radius (< 1.85m): screen grows increasingly orange -> die at 10.0 seconds!
+      let nextBurn = s.fireBurnLevel;
+      if (s.playerAlive && closestDist < 1.85) {
+        nextBurn = Math.min(1, s.fireBurnLevel + dt / 10.0);
+      } else {
+        nextBurn = Math.max(0, s.fireBurnLevel - dt * 0.28);
+      }
+
+      if (firesChanged || Math.abs(nextBurn - s.fireBurnLevel) > 0.0005 || nextElapsed !== s.fireElapsed) {
+        set({
+          fireElapsed: nextElapsed,
+          fires: firesChanged ? updatedFires : s.fires,
+          fireBurnLevel: nextBurn,
+        });
+      }
+
+      if (s.playerAlive && nextBurn >= 1.0) {
+        if (s.phase === 'playing') {
+          get().eliminateLocalPlayer('Office Fire');
+        } else {
+          // During waiting lobby / disco, respawn player safely out of the blaze
+          get().respawnLocalPlayer();
+          set({ fireBurnLevel: 0 });
+        }
+      }
+    } else if (s.fireBurnLevel > 0) {
+      set({ fireBurnLevel: Math.max(0, s.fireBurnLevel - dt * 0.5) });
+    }
+
+    // Move thrown knives
     const survivingKnives: ThrownKnife[] = [];
     for (const k of s.thrownKnives) {
       if (now - k.createdAt > 2400) continue;
@@ -552,7 +1179,7 @@ export const useGameStore = create<GameStore>((set, get) => ({
       if (nx < -12.8 || nx > 12.8 || nz < -8.8 || nz > 8.8 || ny < 0.05 || ny > 3.2) continue;
 
       let hit = false;
-      if (k.ownerId === s.playerId) {
+      if (k.ownerId === s.playerId && s.phase === 'playing') {
         for (const op of s.operatives) {
           if (!op.alive || op.id === k.ownerId) continue;
           const d = Math.hypot(op.position[0] - nx, op.position[2] - nz);
@@ -568,20 +1195,80 @@ export const useGameStore = create<GameStore>((set, get) => ({
       }
     }
 
-    if (s.phase !== 'playing') {
-      if (tracers.length !== s.tracers.length || damageFlash !== s.damageFlash) {
-        set({ tracers, damageFlash, thrownKnives: survivingKnives });
+    // State machine timers!
+    if (s.phase === 'disco_lobby') {
+      const nextT = Math.max(0, s.phaseTimer - dt);
+      set({ phaseTimer: nextT, tracers, damageFlash, thrownKnives: survivingKnives });
+      if (nextT <= 0 && isHost) {
+        get().triggerBlackout();
+        callbacks?.onHostStartBlackout?.();
       }
       return;
     }
 
-    const nextTime = Math.max(0, s.roundTimeLeft - dt);
-    if (nextTime <= 0) {
+    if (s.phase === 'blackout') {
+      const nextT = Math.max(0, s.phaseTimer - dt);
+      set({ phaseTimer: nextT, tracers, damageFlash, thrownKnives: survivingKnives });
+      if (nextT <= 0 && isHost) {
+        const payload = get().buildRoundPayload();
+        get().applySyncedRoundStart(payload);
+        callbacks?.onHostStartRound?.(payload);
+      }
+      return;
+    }
+
+    if (s.phase === 'role_reveal') {
+      const nextT = Math.max(0, s.phaseTimer - dt);
+      const nextUnlock = Math.max(0, s.weaponsUnlockIn - dt);
       set({
-        roundTimeLeft: 0,
-        phase: 'round_over',
-        roundWinner: 'innocents',
-        roundReason: 'Time expired — Security lockdown arrived and Innocents survived!',
+        phaseTimer: nextT,
+        weaponsUnlockIn: nextUnlock,
+        tracers,
+        damageFlash,
+        thrownKnives: survivingKnives,
+      });
+      if (nextT <= 0) {
+        set({ phase: 'playing', weaponsUnlockIn: nextUnlock, itemsUnlocked: nextUnlock <= 0 });
+      }
+      return;
+    }
+
+    if (s.phase === 'round_over') {
+      const nextT = Math.max(0, s.phaseTimer - dt);
+      set({ phaseTimer: nextT, tracers, damageFlash, thrownKnives: survivingKnives });
+      // Automatically flow straight into 10-second DISKOTEKA lobby after 3s stats!
+      if (nextT <= 0 && isHost) {
+        get().startDiscoLobby();
+        callbacks?.onHostStartDisco?.();
+      }
+      return;
+    }
+
+    if (s.phase === 'playing') {
+      const nextUnlock = Math.max(0, s.weaponsUnlockIn - dt);
+      const unlocked = s.itemsUnlocked || nextUnlock <= 0;
+      const nextTime = Math.max(0, s.roundTimeLeft - dt);
+
+      if (nextTime <= 0) {
+        const nextState = get();
+        set({
+          roundTimeLeft: 0,
+          phase: 'round_over',
+          phaseTimer: 3.0,
+          roundWinner: 'innocents',
+          roundReason: 'Time expired — Innocents survived Floor 24.',
+          roundStats: computeStats(nextState),
+          tracers,
+          damageFlash,
+          thrownKnives: survivingKnives,
+        });
+        return;
+      }
+
+      set({
+        roundTimeLeft: nextTime,
+        weaponsUnlockIn: nextUnlock,
+        itemsUnlocked: unlocked,
         tracers,
         damageFlash,
         thrownKnives: survivingKnives,
@@ -589,13 +1276,14 @@ export const useGameStore = create<GameStore>((set, get) => ({
       return;
     }
 
-    set({ roundTimeLeft: nextTime, tracers, damageFlash, thrownKnives: survivingKnives });
+    if (tracers.length !== s.tracers.length || damageFlash !== s.damageFlash) {
+      set({ tracers, damageFlash, thrownKnives: survivingKnives });
+    }
   },
 
   updateBots: (dt) => {
     const s = get();
-    if (s.phase !== 'playing') return;
-    // Only the Room Host simulates bots (prevents bot desync in multiplayer!)
+    if (s.phase !== 'playing' && s.phase !== 'disco_lobby') return;
     if (s.onlineConnected && s.hostId !== s.playerId) return;
 
     let changed = false;
@@ -605,93 +1293,94 @@ export const useGameStore = create<GameStore>((set, get) => ({
       if (!bot.isBot || !bot.alive) continue;
       changed = true;
 
-      if (bot.swingAnim && bot.swingAnim > 0) {
-        bot.swingAnim = Math.max(0, bot.swingAnim - dt * 3.5);
-      }
-      if (bot.attackCooldown && bot.attackCooldown > 0) {
-        bot.attackCooldown = Math.max(0, bot.attackCooldown - dt);
-      }
+      if (bot.swingAnim && bot.swingAnim > 0) bot.swingAnim = Math.max(0, bot.swingAnim - dt * 4.5);
+      if (bot.attackCooldown && bot.attackCooldown > 0) bot.attackCooldown = Math.max(0, bot.attackCooldown - dt);
 
       const wpIdx = bot.targetWaypoint ?? 0;
       const wp = WAYPOINTS[wpIdx] || WAYPOINTS[0];
       let tx = wp.pos[0];
       let tz = wp.pos[2];
-      let moveSpeed = bot.role === 'murderer' ? 3.25 : 2.55;
+      let moveSpeed = bot.role === 'murderer' && s.phase === 'playing' ? 3.25 : 2.55;
 
-      if (bot.role === 'murderer') {
-        let closestDist = 999;
-        let victimPos: [number, number, number] | null = null;
-        let victimId: string | null = null;
+      // Bots only attack during active playing phase AFTER 5s weapon unlock!
+      if (s.phase === 'playing' && s.itemsUnlocked) {
+        if (bot.role === 'murderer') {
+          let closestDist = 999;
+          let victimPos: [number, number, number] | null = null;
+          let victimId: string | null = null;
 
-        if (s.playerAlive && s.playerRole !== 'murderer') {
-          const dp = Math.hypot(s.playerPos[0] - bot.position[0], s.playerPos[2] - bot.position[2]);
-          if (dp < closestDist) {
-            closestDist = dp;
-            victimPos = s.playerPos;
-            victimId = '__LOCAL__';
-          }
-        }
-        for (const other of ops) {
-          if (!other.alive || other.id === bot.id) continue;
-          const d = Math.hypot(other.position[0] - bot.position[0], other.position[2] - bot.position[2]);
-          if (d < closestDist) {
-            closestDist = d;
-            victimPos = other.position;
-            victimId = other.id;
-          }
-        }
-
-        bot.weaponEquipped = closestDist < 5.5;
-        if (victimPos && closestDist < 4.5 && (bot.attackCooldown ?? 0) <= 0) {
-          tx = victimPos[0];
-          tz = victimPos[2];
-          moveSpeed = 3.7;
-          if (closestDist < 1.35) {
-            bot.swingAnim = 1.0;
-            bot.attackCooldown = 6.5;
-            soundEngine.playKnifeSlash();
-            if (victimId === '__LOCAL__') {
-              get().eliminateLocalPlayer(bot.name);
-            } else if (victimId) {
-              get().eliminateTarget(victimId, bot.name, 'knife');
+          if (s.playerAlive && s.playerRole !== 'murderer') {
+            const dp = Math.hypot(s.playerPos[0] - bot.position[0], s.playerPos[2] - bot.position[2]);
+            if (dp < closestDist) {
+              closestDist = dp;
+              victimPos = s.playerPos;
+              victimId = '__LOCAL__';
             }
           }
-        }
-      }
+          for (const other of ops) {
+            if (!other.alive || other.id === bot.id) continue;
+            const d = Math.hypot(other.position[0] - bot.position[0], other.position[2] - bot.position[2]);
+            if (d < closestDist) {
+              closestDist = d;
+              victimPos = other.position;
+              victimId = other.id;
+            }
+          }
 
-      if (bot.role === 'sheriff') {
-        const murdererOp = ops.find((o) => o.alive && o.role === 'murderer');
-        const murdererIsPlayer = s.playerAlive && s.playerRole === 'murderer';
-        let mPos: [number, number, number] | null = null;
-        let mArmed = false;
-        let mIsLocal = false;
-
-        if (murdererIsPlayer) {
-          mPos = s.playerPos;
-          mArmed = s.weaponEquipped;
-          mIsLocal = true;
-        } else if (murdererOp) {
-          mPos = murdererOp.position;
-          mArmed = murdererOp.weaponEquipped;
-        }
-
-        if (mPos) {
-          const dm = Math.hypot(mPos[0] - bot.position[0], mPos[2] - bot.position[2]);
-          bot.weaponEquipped = mArmed && dm < 10.5;
-          if (mArmed && dm < 8.5 && (bot.attackCooldown ?? 0) <= 0) {
-            bot.yaw = Math.atan2(mPos[0] - bot.position[0], mPos[2] - bot.position[2]);
-            bot.attackCooldown = 4.2;
-            soundEngine.playGunshot();
-            get().addTracer([bot.position[0], 1.45, bot.position[2]], [mPos[0], 1.35, mPos[2]]);
-            if (Math.random() < 0.48) {
-              if (mIsLocal) {
-                get().eliminateLocalPlayer(`${bot.name} (Sheriff)`);
-              } else if (murdererOp) {
-                get().eliminateTarget(murdererOp.id, `${bot.name} (Sheriff)`, 'gun');
+          bot.weaponEquipped = closestDist < 5.2;
+          if (victimPos && closestDist < 4.5 && (bot.attackCooldown ?? 0) <= 0) {
+            tx = victimPos[0];
+            tz = victimPos[2];
+            moveSpeed = 3.7;
+            if (closestDist < 1.35) {
+              bot.swingAnim = 1.0;
+              bot.attackCooldown = 6.5;
+              soundEngine.playKnifeSlash();
+              if (victimId === '__LOCAL__') {
+                get().eliminateLocalPlayer(bot.name);
+              } else if (victimId) {
+                get().eliminateTarget(victimId, bot.name, 'knife');
               }
             }
           }
         }
+
+        if (bot.role === 'sheriff') {
+          const murdererOp = ops.find((o) => o.alive && o.role === 'murderer');
+          const murdererIsPlayer = s.playerAlive && s.playerRole === 'murderer';
+          let mPos: [number, number, number] | null = null;
+          let mArmed = false;
+          let mIsLocal = false;
+
+          if (murdererIsPlayer) {
+            mPos = s.playerPos;
+            mArmed = s.weaponEquipped;
+            mIsLocal = true;
+          } else if (murdererOp) {
+            mPos = murdererOp.position;
+            mArmed = murdererOp.weaponEquipped;
+          }
+
+          if (mPos) {
+            const dm = Math.hypot(mPos[0] - bot.position[0], mPos[2] - bot.position[2]);
+            bot.weaponEquipped = mArmed && dm < 10.5;
+            if (mArmed && dm < 8.5 && (bot.attackCooldown ?? 0) <= 0) {
+              bot.yaw = Math.atan2(mPos[0] - bot.position[0], mPos[2] - bot.position[2]);
+              bot.attackCooldown = 4.2;
+              soundEngine.playGunshot();
+              get().addTracer([bot.position[0], 1.45, bot.position[2]], [mPos[0], 1.35, mPos[2]]);
+              if (Math.random() < 0.48) {
+                if (mIsLocal) {
+                  get().eliminateLocalPlayer(`${bot.name} (Sheriff)`);
+                } else if (murdererOp) {
+                  get().eliminateTarget(murdererOp.id, `${bot.name} (Sheriff)`, 'gun');
+                }
+              }
+            }
+          }
+        }
+      } else {
+        bot.weaponEquipped = false;
       }
 
       const dx = tx - bot.position[0];
@@ -718,8 +1407,10 @@ export const useGameStore = create<GameStore>((set, get) => ({
       }
     }
 
-    if (changed) {
-      set({ operatives: ops });
-    }
+    if (changed) set({ operatives: ops });
   },
 }));
+
+if (import.meta.env.DEV && typeof window !== 'undefined') {
+  (window as unknown as { __HENZI_DEV__?: typeof useGameStore }).__HENZI_DEV__ = useGameStore;
+}

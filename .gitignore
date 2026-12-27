@@ -1,7 +1,11 @@
 node_modules
 dist
+.vercel
 .env
-.env.local
+.env.*
+!.env.example
+*.tsbuildinfo
+__pycache__
 assets_raw
 *.blend
 *.blend1

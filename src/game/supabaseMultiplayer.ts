@@ -1,11 +1,13 @@
 import { createClient, RealtimeChannel, SupabaseClient } from '@supabase/supabase-js';
 import { LobbyMember, SyncedRoundPayload, useGameStore } from './store';
+import { ACCESSORY_CYCLE, Operative, ServerConfig } from './types';
 import { soundEngine } from './sound';
 
 /**
- * Ultra-Low-Latency Supabase Realtime Broadcast (20Hz quantized WebSockets, ZERO Postgres writes)
- * + Presence Lobby Roster + Deterministic Host Sync + Live RTT Ping Telemetry.
- * Region: eu-central-1 (Frankfurt)
+ * Pure WebSocket Supabase Realtime Multiplayer Engine:
+ * 1. Global Public Server Directory (`henzi_directory` Presence — live public servers!)
+ * 2. Per-Room 20Hz Quantized Broadcast + Presence (`henzi:<CODE>`)
+ * 3. Pure WebSocket ACK RTT Ping (`henzi_ping:<ID>`, 0 CORS, 0 Postgres writes!)
  */
 
 const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL as string | undefined;
@@ -19,6 +21,11 @@ export const isSupabaseConfigured = Boolean(
 );
 
 let client: SupabaseClient | null = null;
+let directoryChannel: RealtimeChannel | null = null;
+let directorySubscribed = false;
+let pendingAdvertisedServer: ServerConfig | null = null;
+const liveBroadcastServers = new Map<string, { cfg: ServerConfig; seenAt: number }>();
+let hostDirectoryHeartbeat: number | null = null;
 let activeChannel: RealtimeChannel | null = null;
 let pingChannel: RealtimeChannel | null = null;
 let activeRoomName: string | null = null;
@@ -33,15 +40,161 @@ function getClient(): SupabaseClient | null {
     client = createClient(SUPABASE_URL!, SUPABASE_KEY!, {
       realtime: {
         params: { eventsPerSecond: 30 },
-        worker: true, // Prevents browser tab throttling from dropping WS heartbeats!
+        worker: true,
       },
     });
   }
   return client;
 }
 
-export function connectRoom(roomCode: string) {
-  const cleanCode = roomCode.toUpperCase().trim() || 'FLOOR24';
+function publishMergedDirectory() {
+  const map = new Map<string, ServerConfig>();
+  const now = Date.now();
+
+  // 1. Collect all servers currently tracked in Realtime Presence
+  if (directoryChannel) {
+    const raw = directoryChannel.presenceState<ServerConfig>();
+    for (const k of Object.keys(raw)) {
+      const entry = raw[k]?.[0];
+      if (entry && entry.code && entry.isPublic) {
+        map.set(entry.code, entry);
+      }
+    }
+  }
+
+  // 2. Merge fresh Broadcast announcements (catches new servers instantly even before Presence sync!)
+  for (const [code, item] of liveBroadcastServers.entries()) {
+    if (now - item.seenAt > 12000) {
+      liveBroadcastServers.delete(code);
+      continue;
+    }
+    if (item.cfg.isPublic) {
+      const existing = map.get(code);
+      if (!existing || item.cfg.playerCount >= existing.playerCount) {
+        map.set(code, item.cfg);
+      }
+    }
+  }
+
+  useGameStore.getState().setPublicServers(Array.from(map.values()));
+}
+
+/** Subscribe to global public server directory on Home / Servers screens (auto-updates live!) */
+export function connectServerDirectory() {
+  const sb = getClient();
+  if (!sb) return;
+  if (directoryChannel) {
+    publishMergedDirectory();
+    return;
+  }
+
+  const dir = sb.channel('henzi_directory', {
+    config: {
+      broadcast: { self: false, ack: false },
+      presence: { key: useGameStore.getState().playerId },
+    },
+  });
+
+  dir.on('presence', { event: 'sync' }, publishMergedDirectory);
+  dir.on('presence', { event: 'join' }, publishMergedDirectory);
+  dir.on('presence', { event: 'leave' }, publishMergedDirectory);
+
+  // Instant server discovery via Broadcast ping/announce
+  dir.on('broadcast', { event: 'dir_ping' }, () => {
+    if (pendingAdvertisedServer && pendingAdvertisedServer.isPublic) {
+      dir.send({ type: 'broadcast', event: 'dir_srv', payload: pendingAdvertisedServer });
+    }
+  });
+
+  dir.on('broadcast', { event: 'dir_srv' }, ({ payload }) => {
+    const cfg = payload as ServerConfig | undefined;
+    if (cfg && cfg.code && cfg.isPublic) {
+      liveBroadcastServers.set(cfg.code, { cfg, seenAt: Date.now() });
+      publishMergedDirectory();
+    }
+  });
+
+  dir.on('broadcast', { event: 'dir_bye' }, ({ payload }) => {
+    if (payload?.code) {
+      liveBroadcastServers.delete(payload.code);
+      publishMergedDirectory();
+    }
+  });
+
+  dir.subscribe(async (status) => {
+    if (status === 'SUBSCRIBED') {
+      directorySubscribed = true;
+      if (pendingAdvertisedServer && pendingAdvertisedServer.isPublic) {
+        try {
+          await dir.track(pendingAdvertisedServer);
+          dir.send({ type: 'broadcast', event: 'dir_srv', payload: pendingAdvertisedServer });
+        } catch {
+          // ignore transient state
+        }
+      }
+      // Immediately ask all live public hosts to announce themselves!
+      dir.send({ type: 'broadcast', event: 'dir_ping', payload: {} });
+      publishMergedDirectory();
+    } else if (status === 'CLOSED' || status === 'CHANNEL_ERROR') {
+      directorySubscribed = false;
+    }
+  });
+
+  directoryChannel = dir;
+}
+
+/** Trigger an immediate auto-refresh query of all live public servers */
+export function requestPublicServersRefresh() {
+  if (!directoryChannel) {
+    connectServerDirectory();
+    return;
+  }
+  if (directorySubscribed) {
+    directoryChannel.send({ type: 'broadcast', event: 'dir_ping', payload: {} });
+  }
+  publishMergedDirectory();
+}
+
+export async function advertisePublicServer(cfg: ServerConfig | null) {
+  const prevCode = pendingAdvertisedServer?.code;
+  pendingAdvertisedServer = cfg && cfg.isPublic ? cfg : null;
+
+  if (hostDirectoryHeartbeat !== null) {
+    window.clearInterval(hostDirectoryHeartbeat);
+    hostDirectoryHeartbeat = null;
+  }
+
+  if (!directoryChannel) connectServerDirectory();
+  if (!directoryChannel) return;
+
+  if (pendingAdvertisedServer) {
+    // Heartbeat every 4s while hosting a public server so newly opened clients see us immediately
+    hostDirectoryHeartbeat = window.setInterval(() => {
+      if (directoryChannel && directorySubscribed && pendingAdvertisedServer) {
+        directoryChannel.send({ type: 'broadcast', event: 'dir_srv', payload: pendingAdvertisedServer });
+      }
+    }, 4000);
+  }
+
+  if (!directorySubscribed) return;
+
+  try {
+    if (pendingAdvertisedServer) {
+      await directoryChannel.track(pendingAdvertisedServer);
+      directoryChannel.send({ type: 'broadcast', event: 'dir_srv', payload: pendingAdvertisedServer });
+    } else {
+      await directoryChannel.untrack();
+      if (prevCode) {
+        directoryChannel.send({ type: 'broadcast', event: 'dir_bye', payload: { code: prevCode } });
+      }
+    }
+  } catch {
+    // ignore transient presence state
+  }
+}
+
+export function connectRoom(serverCfg: ServerConfig) {
+  const cleanCode = serverCfg.code.toUpperCase().trim() || 'FLOOR24';
   if (activeChannel && activeRoomName === cleanCode) return;
 
   disconnectRoom();
@@ -61,7 +214,7 @@ export function connectRoom(roomCode: string) {
     },
   });
 
-  // 1. Presence: Live lobby roster + automatic deterministic Host election
+  // 1. Presence roster + automatic Host election + Public Directory player count update
   channel.on('presence', { event: 'sync' }, () => {
     const raw = channel.presenceState<LobbyMember>();
     const members: LobbyMember[] = [];
@@ -80,43 +233,94 @@ export function connectRoom(roomCode: string) {
     st.setLobbyMembers(members);
     st.setOnlineStatus(true, Math.max(1, members.length));
 
-    // Upsert all remote human operatives so they appear immediately if mid-round
+    // If we are the Host, broadcast our authoritative slotMap to ALL guests so everyone has 100% IDENTICAL skins!
+    const updated = useGameStore.getState();
+    if (updated.hostId === updated.playerId) {
+      channel.send({
+        type: 'broadcast',
+        event: 'roster',
+        payload: { slots: updated.slotMap },
+      });
+      if (updated.activeServer.isPublic) {
+        void advertisePublicServer({
+          ...updated.activeServer,
+          hostName: updated.playerName,
+          playerCount: Math.max(1, members.length),
+        });
+      }
+    }
+
     for (const m of members) {
-      if (m.id === st.playerId) continue;
-      st.upsertRemoteOperative({
+      if (m.id === updated.playerId) continue;
+      const slot = updated.slotMap[m.id];
+      updated.upsertRemoteOperative({
         id: m.id,
         name: m.name,
         suitAccent: m.accent,
+        accessory: slot !== undefined ? ACCESSORY_CYCLE[slot % ACCESSORY_CYCLE.length] : undefined,
         isBot: false,
       });
     }
+  });
+
+  // Authoritative Host Roster Slot Sync (guarantees identical Fedora/Glasses/Scarf on EVERY client!)
+  channel.on('broadcast', { event: 'roster' }, ({ payload }) => {
+    const st = useGameStore.getState();
+    if (!payload?.slots || st.hostId === st.playerId) return;
+    st.applyAuthoritativeSlots(payload.slots as Record<string, number>);
   });
 
   channel.on('presence', { event: 'leave' }, ({ key }) => {
     if (key) useGameStore.getState().removeRemoteOperative(key);
   });
 
-  // 2. High-frequency 20Hz quantized movement packets (~65 bytes, zero DB touch!)
+  // 2. 20Hz quantized movement packets (carries exact name + accessory index -> 0% skin desync!)
   channel.on('broadcast', { event: 'mv' }, ({ payload }) => {
     if (!payload || payload.i === useGameStore.getState().playerId) return;
+    const acc =
+      typeof payload.k === 'number'
+        ? ACCESSORY_CYCLE[((payload.k % ACCESSORY_CYCLE.length) + ACCESSORY_CYCLE.length) % ACCESSORY_CYCLE.length]
+        : undefined;
     useGameStore.getState().upsertRemoteOperative({
       id: payload.i,
+      name: typeof payload.n === 'string' ? payload.n : undefined,
       position: payload.p,
       yaw: payload.y,
       speed: payload.s,
       weaponEquipped: Boolean(payload.a),
+      holdingExtinguisher: Boolean(payload.x),
+      sprayingExtinguisher: Boolean(payload.sp),
+      crouching: Boolean(payload.c),
       alive: Boolean(payload.l),
+      accessory: acc,
       isBot: false,
     });
   });
 
-  // 3. Host bot snapshot broadcast (10Hz) so non-hosts see bots smoothly in sync!
+  // 3. Host bot snapshot broadcast (10Hz — includes authoritative bot name, skin index & tie color!)
   channel.on('broadcast', { event: 'bots' }, ({ payload }) => {
     const st = useGameStore.getState();
     if (!payload?.b || st.hostId === st.playerId) return;
-    for (const b of payload.b as Array<{ i: string; p: [number, number, number]; y: number; s: number; a: number; l: number }>) {
+    for (const b of payload.b as Array<{
+      i: string;
+      n?: string;
+      k?: number;
+      t?: string;
+      p: [number, number, number];
+      y: number;
+      s: number;
+      a: number;
+      l: number;
+    }>) {
+      const acc =
+        typeof b.k === 'number'
+          ? ACCESSORY_CYCLE[((b.k % ACCESSORY_CYCLE.length) + ACCESSORY_CYCLE.length) % ACCESSORY_CYCLE.length]
+          : undefined;
       st.upsertRemoteOperative({
         id: b.i,
+        name: b.n,
+        accessory: acc,
+        suitAccent: b.t,
         position: b.p,
         yaw: b.y,
         speed: b.s,
@@ -127,7 +331,16 @@ export function connectRoom(roomCode: string) {
     }
   });
 
-  // 4. Synchronized Match Start from Room Host
+  // 4. Synchronized MM2 Phase Transitions (Disco -> Blackout -> Round Start)
+  channel.on('broadcast', { event: 'disco_start' }, ({ payload }) => {
+    const bots = Array.isArray(payload?.bots) ? (payload.bots as Operative[]) : undefined;
+    useGameStore.getState().startDiscoLobby(bots);
+  });
+
+  channel.on('broadcast', { event: 'blackout_start' }, () => {
+    useGameStore.getState().triggerBlackout();
+  });
+
   channel.on('broadcast', { event: 'round_start' }, ({ payload }) => {
     if (!payload) return;
     useGameStore.getState().applySyncedRoundStart(payload as SyncedRoundPayload);
@@ -166,7 +379,17 @@ export function connectRoom(roomCode: string) {
     }
   });
 
-  // 6. Pure WebSocket Realtime RTT Ping (ack: true on dedicated lightweight channel — 0 CORS, 0 HTTP!)
+  // Synced Office Fire Emergency across ALL connected players!
+  channel.on('broadcast', { event: 'fire_alarm' }, () => {
+    useGameStore.getState().triggerFireAlarm(true);
+  });
+
+  channel.on('broadcast', { event: 'fire_dmg' }, ({ payload }) => {
+    if (!payload?.fireId) return;
+    useGameStore.getState().syncFireState(payload.fireId, payload.health, Boolean(payload.extinguished));
+  });
+
+  // 6. Pure WebSocket RTT Ping (0 CORS, 0 HTTP)
   const pChan = sb.channel(`henzi_ping:${store.playerId}`, {
     config: { broadcast: { self: false, ack: true } },
   });
@@ -201,52 +424,76 @@ export function connectRoom(roomCode: string) {
       });
       s.setOnlineStatus(true, Math.max(1, s.lobbyMembers.length));
 
-      // 20 Hz (50ms) Adaptive Delta-Skipped Broadcast Loop!
       let lastX = 0;
       let lastY = 0;
       let lastZ = 0;
       let lastYaw = 0;
       let lastArmed = false;
+      let lastExt = false;
+      let lastSpray = false;
+      let lastCrouch = false;
       let idleTicks = 0;
       let botTick = 0;
 
       broadcastTimer = window.setInterval(() => {
         const cur = useGameStore.getState();
-        if (cur.phase !== 'playing') return;
+        if (cur.screen !== 'in_server') return;
 
         const [px, py, pz] = cur.playerPos;
         const dx = px - lastX;
         const dy = py - lastY;
         const dz = pz - lastZ;
-        const moved = Math.hypot(dx, dy, dz) > 0.015 || Math.abs(cur.playerYaw - lastYaw) > 0.02 || cur.weaponEquipped !== lastArmed;
+        const holdingExt = cur.activeSlot === 'extinguisher';
+        const moved =
+          Math.hypot(dx, dy, dz) > 0.015 ||
+          Math.abs(cur.playerYaw - lastYaw) > 0.02 ||
+          cur.weaponEquipped !== lastArmed ||
+          holdingExt !== lastExt ||
+          cur.isSprayingExtinguisher !== lastSpray ||
+          cur.playerCrouching !== lastCrouch;
 
         idleTicks++;
         if (moved || idleTicks >= 10) {
-          const speed = q2(Math.hypot(dx, dz) * 20);
+          const speed = cur.escapeMenuOpen ? 0 : q2(Math.hypot(dx, dz) * 20);
           lastX = px;
           lastY = py;
           lastZ = pz;
           lastYaw = cur.playerYaw;
           lastArmed = cur.weaponEquipped;
+          lastExt = holdingExt;
+          lastSpray = cur.isSprayingExtinguisher;
+          lastCrouch = cur.playerCrouching;
           idleTicks = 0;
 
-          // Compact ~65-byte WebSocket packet (no Postgres writes!)
+          const accIdx = Math.max(0, ACCESSORY_CYCLE.indexOf(cur.playerAccessory));
           channel.send({
             type: 'broadcast',
             event: 'mv',
             payload: {
               i: cur.playerId,
+              n: cur.playerName,
+              k: accIdx,
               p: [q2(px), q2(py), q2(pz)],
               y: q2(cur.playerYaw),
               s: speed,
               a: cur.weaponEquipped ? 1 : 0,
+              x: holdingExt ? 1 : 0,
+              sp: cur.isSprayingExtinguisher ? 1 : 0,
+              c: cur.playerCrouching ? 1 : 0,
               l: cur.playerAlive ? 1 : 0,
             },
           });
         }
 
-        // If Room Host + >1 human online, broadcast bot positions cleanly at 10Hz (every 2nd tick)
         botTick++;
+        // Host periodically broadcasts authoritative roster slots every 3s so late joiners sync skins instantly!
+        if (botTick % 60 === 0 && cur.onlineCount > 1 && cur.hostId === cur.playerId) {
+          channel.send({
+            type: 'broadcast',
+            event: 'roster',
+            payload: { slots: cur.slotMap },
+          });
+        }
         if (botTick % 2 === 0 && cur.onlineCount > 1 && cur.hostId === cur.playerId) {
           const bots = cur.operatives.filter((o) => o.isBot);
           if (bots.length > 0) {
@@ -256,6 +503,9 @@ export function connectRoom(roomCode: string) {
               payload: {
                 b: bots.map((b) => ({
                   i: b.id,
+                  n: b.name,
+                  k: Math.max(0, ACCESSORY_CYCLE.indexOf(b.accessory ?? 'none')),
+                  t: b.suitAccent,
                   p: [q2(b.position[0]), q2(b.position[1]), q2(b.position[2])],
                   y: q2(b.yaw),
                   s: q2(b.speed),
@@ -273,15 +523,13 @@ export function connectRoom(roomCode: string) {
   activeChannel = channel;
 }
 
-export async function updatePresenceName(name: string) {
-  if (!activeChannel) return;
-  const s = useGameStore.getState();
-  await activeChannel.track({
-    id: s.playerId,
-    name,
-    accent: s.playerAccent,
-    joinedAt: s.playerJoinedAt,
-  });
+export function broadcastDiscoStart() {
+  const bots = useGameStore.getState().operatives.filter((o) => o.isBot);
+  activeChannel?.send({ type: 'broadcast', event: 'disco_start', payload: { bots } });
+}
+
+export function broadcastBlackoutStart() {
+  activeChannel?.send({ type: 'broadcast', event: 'blackout_start', payload: {} });
 }
 
 export function broadcastRoundStart(payload: SyncedRoundPayload) {
@@ -308,6 +556,14 @@ export function broadcastElimination(targetId: string, killerName: string, metho
   activeChannel?.send({ type: 'broadcast', event: 'elim', payload: { targetId, killerName, method } });
 }
 
+export function broadcastFireAlarm() {
+  activeChannel?.send({ type: 'broadcast', event: 'fire_alarm', payload: {} });
+}
+
+export function broadcastFireDamage(fireId: string, health: number, extinguished: boolean) {
+  activeChannel?.send({ type: 'broadcast', event: 'fire_dmg', payload: { fireId, health, extinguished } });
+}
+
 export function disconnectRoom() {
   if (broadcastTimer !== null) {
     window.clearInterval(broadcastTimer);
@@ -326,4 +582,5 @@ export function disconnectRoom() {
     pingChannel = null;
   }
   activeRoomName = null;
+  void advertisePublicServer(null);
 }

@@ -1,12 +1,46 @@
+export type AppScreen = 'home' | 'servers' | 'in_server';
 export type Role = 'innocent' | 'sheriff' | 'murderer';
-export type RoundPhase = 'menu' | 'role_reveal' | 'playing' | 'round_over';
+export type RoundPhase =
+  | 'waiting_host'
+  | 'disco_lobby'
+  | 'blackout'
+  | 'role_reveal'
+  | 'playing'
+  | 'round_over';
 export type CameraMode = 'fps' | 'tps';
 export type GraphicsQuality = 'ultra' | 'balanced';
+export type ActiveSlot = 'none' | 'weapon' | 'extinguisher';
+export type AccessoryType =
+  | 'fedora'
+  | 'glasses_black'
+  | 'glasses_pink'
+  | 'scarf_yellow'
+  | 'scarf_blue'
+  | 'none';
 
-export interface Vec3 {
-  x: number;
-  y: number;
-  z: number;
+/**
+ * Exact 6-player cyclic accessory roster:
+ * 1st: Fedora · 2nd: Glassy Black Shades · 3rd: Glassy Pink Shades ·
+ * 4th: Yellow Scarf · 5th: Blue Scarf · 6th: None (repeats 7..12)
+ */
+export const ACCESSORY_CYCLE: readonly AccessoryType[] = [
+  'fedora',
+  'glasses_black',
+  'glasses_pink',
+  'scarf_yellow',
+  'scarf_blue',
+  'none',
+] as const;
+
+export interface ServerConfig {
+  code: string;
+  name: string;
+  isPublic: boolean;
+  maxPlayers: number;
+  fillWithBots: boolean;
+  roundDuration: number;
+  hostName: string;
+  playerCount: number;
 }
 
 export interface Operative {
@@ -19,11 +53,16 @@ export interface Operative {
   yaw: number;
   speed: number;
   weaponEquipped: boolean;
+  holdingExtinguisher?: boolean;
+  sprayingExtinguisher?: boolean;
+  crouching?: boolean;
+  accessory?: AccessoryType;
   suitAccent: string;
   targetWaypoint?: number;
   attackCooldown?: number;
   swingAnim?: number;
   deathTime?: number;
+  survivedSec?: number;
 }
 
 export interface CoinItem {
@@ -52,9 +91,20 @@ export interface BulletTracer {
   createdAt: number;
 }
 
-export interface KillFeedItem {
+export interface RoundStatRow {
   id: string;
-  text: string;
-  accent: 'red' | 'blue' | 'gold' | 'neutral';
-  timestamp: number;
+  name: string;
+  role: Role;
+  alive: boolean;
+  survivedSec: number;
+}
+
+export interface FireSpot {
+  id: string;
+  position: [number, number, number];
+  spawnDelay: number; // 0.0s .. 4.5s (10 dense fires ignite progressively over 5s!)
+  ignited: boolean;
+  health: number;     // 5.0 -> 0.0 (5 full seconds of extinguisher spray to extinguish!)
+  maxHealth: number;
+  extinguished: boolean;
 }

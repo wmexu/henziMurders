@@ -5,6 +5,19 @@ class SoundEngine {
   private discoTimer: number | null = null;
   private discoStep = 0;
 
+  // Fire emergency continuous audio nodes (100% leak-free, zero overlapping loops!)
+  private fireActive = false;
+  private sirenTimer: number | null = null;
+  private sirenStep = 0;
+  private crackleTimer: number | null = null;
+  private fireRoarSrc: AudioBufferSourceNode | null = null;
+  private fireRoarGain: GainNode | null = null;
+
+  // Pressurized Fire Extinguisher CO2 spray hiss
+  private sprayActive = false;
+  private spraySrc: AudioBufferSourceNode | null = null;
+  private sprayGain: GainNode | null = null;
+
   private ensure(): { ctx: AudioContext; out: GainNode } | null {
     if (this.volume <= 0.001) return null;
     if (!this.ctx && typeof window !== 'undefined') {
@@ -147,12 +160,29 @@ class SoundEngine {
     });
   }
 
+  public playAlarmPullClick() {
+    const audio = this.ensure();
+    if (!audio) return;
+    const { ctx, out } = audio;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const g = ctx.createGain();
+    osc.type = 'square';
+    osc.frequency.setValueAtTime(520, now);
+    osc.frequency.exponentialRampToValueAtTime(140, now + 0.09);
+    g.gain.setValueAtTime(0.26, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.1);
+    osc.connect(g);
+    g.connect(out);
+    osc.start(now);
+    osc.stop(now + 0.11);
+  }
+
   public playPowerDown() {
     const audio = this.ensure();
     if (!audio) return;
     const { ctx, out } = audio;
     const now = ctx.currentTime;
-    // Heavy industrial circuit-breaker clunk + descending transformer hum
     const osc = ctx.createOscillator();
     const g = ctx.createGain();
     osc.type = 'sawtooth';
@@ -176,7 +206,6 @@ class SoundEngine {
     if (!audio) return;
     const { ctx, out } = audio;
     const now = ctx.currentTime;
-    // Sharp fluorescent relay snap
     const osc = ctx.createOscillator();
     const g = ctx.createGain();
     osc.type = 'square';
@@ -237,6 +266,238 @@ class SoundEngine {
     osc.stop(now + 0.52);
   }
 
+  public playFireExtinguishedChime() {
+    const audio = this.ensure();
+    if (!audio) return;
+    const { ctx, out } = audio;
+    const now = ctx.currentTime;
+    // Steam hiss + crisp relief confirmation tone
+    const len = Math.floor(ctx.sampleRate * 0.35);
+    const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+    const d = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / len);
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    const hp = ctx.createBiquadFilter();
+    hp.type = 'highpass';
+    hp.frequency.value = 2600;
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.16, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.34);
+    src.connect(hp);
+    hp.connect(g);
+    g.connect(out);
+    src.start(now);
+  }
+
+  /**
+   * Realistic Corporate Office Fire Emergency Audio:
+   * 1) Authentic NFPA-72 Temporal-3 high-rise klaxon horn (BEEP-BEEP-BEEP ... pause)
+   * 2) Continuous deep roaring fire rumble + crisp crackle pops
+   */
+  public startFireEmergency() {
+    if (this.fireActive) return;
+    this.fireActive = true;
+    this.sirenStep = 0;
+    this.playAlarmPullClick();
+
+    // 1. NFPA-72 Temporal-3 Office Fire Siren (8 steps of 500ms: ON, OFF, ON, OFF, ON, OFF, OFF, OFF)
+    const triggerHornPulse = () => {
+      if (!this.fireActive) return;
+      const step = this.sirenStep % 8;
+      this.sirenStep++;
+      if (step === 0 || step === 2 || step === 4) {
+        const audio = this.ensure();
+        if (!audio) return;
+        const { ctx, out } = audio;
+        const now = ctx.currentTime;
+
+        const filt = ctx.createBiquadFilter();
+        filt.type = 'bandpass';
+        filt.frequency.value = 2150;
+        filt.Q.value = 1.6;
+
+        const g = ctx.createGain();
+        g.gain.setValueAtTime(0.001, now);
+        g.gain.linearRampToValueAtTime(0.14, now + 0.025);
+        g.gain.setValueAtTime(0.14, now + 0.41);
+        g.gain.exponentialRampToValueAtTime(0.001, now + 0.49);
+
+        // Dual detuned industrial horn oscillators + lower harmonic body
+        [2780, 2812, 928].forEach((freq, i) => {
+          const osc = ctx.createOscillator();
+          osc.type = i === 2 ? 'sawtooth' : 'square';
+          osc.frequency.setValueAtTime(freq, now);
+          const og = ctx.createGain();
+          og.gain.value = i === 2 ? 0.35 : 0.42;
+          osc.connect(og);
+          og.connect(filt);
+          osc.start(now);
+          osc.stop(now + 0.5);
+        });
+
+        filt.connect(g);
+        g.connect(out);
+      }
+    };
+    triggerHornPulse();
+    this.sirenTimer = window.setInterval(triggerHornPulse, 500);
+
+    // 2. Continuous Roaring Fire Rumble Loop (brown noise lowpass + flicker)
+    const audio = this.ensure();
+    if (audio) {
+      const { ctx, out } = audio;
+      const len = ctx.sampleRate * 3;
+      const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+      const data = buf.getChannelData(0);
+      let lastOut = 0;
+      for (let i = 0; i < len; i++) {
+        const white = Math.random() * 2 - 1;
+        lastOut = (lastOut + 0.04 * white) / 1.04;
+        data[i] = Math.max(-1, Math.min(1, lastOut * 4.5));
+      }
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+      src.loop = true;
+
+      const lp = ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.value = 390;
+
+      const gain = ctx.createGain();
+      gain.gain.value = 0.08;
+
+      src.connect(lp);
+      lp.connect(gain);
+      gain.connect(out);
+      src.start();
+
+      this.fireRoarSrc = src;
+      this.fireRoarGain = gain;
+    }
+
+    // 3. Randomized Crisp Fire Crackle / Ember Pops
+    this.crackleTimer = window.setInterval(() => {
+      if (!this.fireActive) return;
+      if (Math.random() > 0.65) return;
+      const a = this.ensure();
+      if (!a) return;
+      const { ctx, out } = a;
+      const now = ctx.currentTime;
+      const len = Math.floor(ctx.sampleRate * 0.035);
+      const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+      const d = buf.getChannelData(0);
+      for (let i = 0; i < len; i++) {
+        d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 3.2);
+      }
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.value = 1800 + Math.random() * 2600;
+      bp.Q.value = 2.0;
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.06 + Math.random() * 0.08, now);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.035);
+      src.connect(bp);
+      bp.connect(g);
+      g.connect(out);
+      src.start(now);
+    }, 115);
+  }
+
+  /** Smoothly modulate fire roar loudness based on active fire intensity & proximity */
+  public updateFireAudio(activeRatio: number, closestDist: number) {
+    if (!this.fireActive || !this.fireRoarGain || !this.ctx) return;
+    const prox = Math.max(0.28, Math.min(1.0, 1.15 - closestDist / 14));
+    const targetGain = Math.min(0.46, (0.12 + activeRatio * 0.24) * prox);
+    this.fireRoarGain.gain.setTargetAtTime(targetGain, this.ctx.currentTime, 0.09);
+  }
+
+  public stopFireEmergency() {
+    this.fireActive = false;
+    if (this.sirenTimer !== null) {
+      window.clearInterval(this.sirenTimer);
+      this.sirenTimer = null;
+    }
+    if (this.crackleTimer !== null) {
+      window.clearInterval(this.crackleTimer);
+      this.crackleTimer = null;
+    }
+    if (this.fireRoarSrc) {
+      try {
+        this.fireRoarSrc.stop();
+      } catch {
+        // already stopped
+      }
+      this.fireRoarSrc.disconnect();
+      this.fireRoarSrc = null;
+    }
+    if (this.fireRoarGain) {
+      this.fireRoarGain.disconnect();
+      this.fireRoarGain = null;
+    }
+    this.setExtinguisherSpraying(false);
+  }
+
+  /** Pressurized CO2 / Dry-Chemical Fire Extinguisher continuous spray sound */
+  public setExtinguisherSpraying(on: boolean) {
+    if (on === this.sprayActive) return;
+    this.sprayActive = on;
+
+    if (on) {
+      const audio = this.ensure();
+      if (!audio) {
+        this.sprayActive = false;
+        return;
+      }
+      const { ctx, out } = audio;
+      const len = ctx.sampleRate * 2;
+      const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+      const data = buf.getChannelData(0);
+      for (let i = 0; i < len; i++) {
+        data[i] = Math.random() * 2 - 1;
+      }
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+      src.loop = true;
+
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.value = 1650;
+      bp.Q.value = 0.65;
+
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0.001, ctx.currentTime);
+      gain.gain.linearRampToValueAtTime(0.24, ctx.currentTime + 0.05);
+
+      src.connect(bp);
+      bp.connect(gain);
+      gain.connect(out);
+      src.start();
+
+      this.spraySrc = src;
+      this.sprayGain = gain;
+    } else {
+      if (this.sprayGain && this.ctx) {
+        const g = this.sprayGain;
+        const s = this.spraySrc;
+        g.gain.setTargetAtTime(0.0001, this.ctx.currentTime, 0.03);
+        window.setTimeout(() => {
+          try {
+            s?.stop();
+            s?.disconnect();
+            g.disconnect();
+          } catch {
+            // ignore
+          }
+        }, 120);
+      }
+      this.spraySrc = null;
+      this.sprayGain = null;
+    }
+  }
+
   public startDiscoMusic() {
     if (this.discoTimer !== null) return;
     this.discoStep = 0;
@@ -250,7 +511,6 @@ class SoundEngine {
       const now = ctx.currentTime;
       const idx = this.discoStep % 8;
 
-      // Punchy 124 BPM four-on-the-floor kick on even beats
       if (this.discoStep % 2 === 0) {
         const kick = ctx.createOscillator();
         const kg = ctx.createGain();
@@ -265,7 +525,6 @@ class SoundEngine {
         kick.stop(now + 0.17);
       }
 
-      // Funky synth bass + disco arpeggio pluck
       const bass = ctx.createOscillator();
       const bg = ctx.createGain();
       const bf = ctx.createBiquadFilter();
@@ -305,6 +564,11 @@ class SoundEngine {
       window.clearInterval(this.discoTimer);
       this.discoTimer = null;
     }
+  }
+
+  public stopAllLoops() {
+    this.stopDiscoMusic();
+    this.stopFireEmergency();
   }
 }
 

@@ -106,3 +106,27 @@ export const SUIT_ACCENTS = [
   '#7c3aed', // Violet tie
   '#0891b2', // Cyan tie
 ];
+
+// Wall-mounted Fire Alarm Switch (mounted flush onto solid walnut pillar Col_Atrium_W SOUTH face, facing +Z into Atrium above extinguisher!)
+export const FIRE_ALARM_POS: [number, number, number] = [-4.50, 1.42, -2.226];
+
+// Real photoscanned Fire Extinguisher stations on Floor 24 (pickable ONLY during active fire!)
+export const FIRE_EXTINGUISHER_STATIONS: { id: string; label: string; pos: [number, number, number] }[] = [
+  { id: 'ext_atrium',  label: 'Atrium Pillar',   pos: [-4.15, 0.0, -2.21] },
+  { id: 'ext_bullpen', label: 'Bullpen West',    pos: [-12.45, 0.0, 4.43] },
+  { id: 'ext_server',  label: 'Server Entrance', pos: [ 5.02, 0.0,  4.09] },
+];
+
+// 10 dense fire spawn positions strictly on open walkable floor (ZERO overlap with desks, walls, or props!)
+export const FIRE_SPAWN_POINTS: [number, number, number][] = [
+  [ 0.0,  0.0, -0.4],  // 1. Atrium Gallery center
+  [ 1.2,  0.0,  3.4],  // 2. Reception Lobby center
+  [-6.1,  0.0,  3.8],  // 3. Bullpen East main walkway
+  [-6.1,  0.0, -0.9],  // 4. Bullpen North-East corridor
+  [-11.5, 0.0,  3.8],  // 5. Bullpen West window aisle
+  [-6.2,  0.0, -3.6],  // 6. Conference Room south walkway
+  [ 0.0,  0.0, -3.7],  // 7. North Gallery corridor
+  [ 7.1,  0.0, -4.0],  // 8. CEO Suite open carpet
+  [ 6.2,  0.0,  0.8],  // 9. Break Room Café open floor
+  [ 6.6,  0.0,  5.2],  // 10. Server Room entrance aisle
+];

@@ -3,9 +3,15 @@ import * as THREE from 'three';
 import { useFrame } from '@react-three/fiber';
 import { useGLTF } from '@react-three/drei';
 import { useGameStore } from '../game/store';
+import {
+  broadcastBlackoutStart,
+  broadcastDiscoStart,
+  broadcastRoundStart,
+} from '../game/supabaseMultiplayer';
 import { OperativeAvatar } from './OperativeAvatar';
+import { FireEmergencySystem } from './FireEmergencySystem';
 
-useGLTF.preload('/models/gold_coin.glb', '/draco/');
+// NOTE: No top-level useGLTF.preload() — loads cleanly after joining server!
 
 function GoldCoinMesh({ position }: { position: [number, number, number] }) {
   const { scene } = useGLTF('/models/gold_coin.glb', '/draco/');
@@ -26,39 +32,66 @@ function GoldCoinMesh({ position }: { position: [number, number, number] }) {
   );
 }
 
-function DroppedSheriffGun({ position }: { position: [number, number, number] }) {
+/**
+ * Permanently mounted Dropped Sheriff Pistol + pooled PointLight (intensity=0 when hidden!).
+ * Eliminates the 2-second GLSL shader recompile freeze when Murderer kills Sheriff!
+ */
+function PooledDroppedSheriffGun() {
   const { scene } = useGLTF('/models/weapon_gun.glb', '/draco/');
   const clone = useMemo(() => scene.clone(true), [scene]);
-  const ref = useRef<THREE.Group>(null);
+  const groupRef = useRef<THREE.Group>(null);
+  const lightRef = useRef<THREE.PointLight>(null);
 
   useFrame((state, dt) => {
-    if (!ref.current) return;
-    ref.current.rotation.y += dt * 1.6;
-    ref.current.position.y = position[1] + 0.25 + Math.sin(state.clock.elapsedTime * 3.5) * 0.07;
+    const dg = useGameStore.getState().droppedGun;
+    if (groupRef.current) {
+      groupRef.current.visible = dg.active;
+      if (dg.active) {
+        groupRef.current.position.set(
+          dg.position[0],
+          dg.position[1] + 0.25 + Math.sin(state.clock.elapsedTime * 3.5) * 0.07,
+          dg.position[2]
+        );
+        groupRef.current.rotation.y += dt * 1.6;
+      }
+    }
+    if (lightRef.current) {
+      lightRef.current.intensity = dg.active ? 7 : 0;
+      if (dg.active) {
+        lightRef.current.position.set(dg.position[0], dg.position[1] + 0.45, dg.position[2]);
+      }
+    }
   });
 
   return (
-    <group ref={ref} position={position}>
-      <primitive object={clone} scale={1.7} />
-      <pointLight intensity={8} distance={4.5} color="#38bdf8" />
-    </group>
+    <>
+      <group ref={groupRef} visible={false}>
+        <primitive object={clone} scale={1.45} />
+      </group>
+      <pointLight ref={lightRef} position={[0, -10, 0]} intensity={0} distance={4.5} color="#ffffff" />
+    </>
   );
 }
 
-function FlyingKnife({ position, velocity }: { position: [number, number, number]; velocity: [number, number, number] }) {
+function FlyingKnife({
+  position,
+  velocity,
+}: {
+  position: [number, number, number];
+  velocity: [number, number, number];
+}) {
   const { scene } = useGLTF('/models/weapon_knife.glb', '/draco/');
   const clone = useMemo(() => scene.clone(true), [scene]);
   const ref = useRef<THREE.Group>(null);
   const yaw = Math.atan2(velocity[0], velocity[2]);
 
   useFrame((_, dt) => {
-    if (ref.current) ref.current.rotation.x += dt * 18;
+    if (ref.current) ref.current.rotation.x += dt * 16;
   });
 
   return (
     <group ref={ref} position={position} rotation={[0, yaw, 0]}>
-      <primitive object={clone} scale={1.4} />
-      <pointLight intensity={4} distance={2.5} color="#ef4444" />
+      <primitive object={clone} scale={1.3} />
     </group>
   );
 }
@@ -68,7 +101,7 @@ function TracerLine({ from, to }: { from: [number, number, number]; to: [number,
     const start = new THREE.Vector3(...from);
     const end = new THREE.Vector3(...to);
     const len = start.distanceTo(end);
-    const g = new THREE.CylinderGeometry(0.012, 0.012, len, 6);
+    const g = new THREE.CylinderGeometry(0.011, 0.011, len, 6);
     g.rotateX(Math.PI / 2);
     return { g, mid: start.clone().add(end).multiplyScalar(0.5), end };
   }, [from, to]);
@@ -86,39 +119,50 @@ function TracerLine({ from, to }: { from: [number, number, number]; to: [number,
 }
 
 export function GameEntities() {
+  // Pre-load gameplay GLBs inside Server <Suspense> (ONLY after joining a server, zero mid-round stutter!)
+  useGLTF('/models/gold_coin.glb', '/draco/');
+  useGLTF('/models/character_agent.glb?v=4', '/draco/');
+  useGLTF('/models/weapon_knife.glb', '/draco/');
+  useGLTF('/models/weapon_gun.glb', '/draco/');
+  useGLTF('/models/fire_extinguisher.glb', '/draco/');
+
   const operatives = useGameStore((s) => s.operatives);
   const coins = useGameStore((s) => s.coins);
-  const droppedGun = useGameStore((s) => s.droppedGun);
+  const phase = useGameStore((s) => s.phase);
   const thrownKnives = useGameStore((s) => s.thrownKnives);
   const tracers = useGameStore((s) => s.tracers);
-  const tickRound = useGameStore((s) => s.tickRound);
+  const tickGameLoop = useGameStore((s) => s.tickGameLoop);
   const updateBots = useGameStore((s) => s.updateBots);
 
   useFrame((_, rawDelta) => {
     const dt = Math.min(rawDelta, 0.05);
-    tickRound(dt);
+    tickGameLoop(dt, {
+      onHostStartBlackout: broadcastBlackoutStart,
+      onHostStartRound: broadcastRoundStart,
+      onHostStartDisco: broadcastDiscoStart,
+    });
     updateBots(dt);
   });
 
   return (
     <>
-      {/* AI Bots & Live Online Operatives */}
       {operatives.map((op) => (
         <OperativeAvatar key={op.id} operative={op} />
       ))}
 
-      {/* Collectible Spinning Gold Coins */}
-      {coins.map((c) => !c.collected && <GoldCoinMesh key={c.id} position={c.position} />)}
+      {phase === 'playing' &&
+        coins.map((c) => !c.collected && <GoldCoinMesh key={c.id} position={c.position} />)}
 
-      {/* Dropped Sheriff Pistol Beacon */}
-      {droppedGun.active && <DroppedSheriffGun position={droppedGun.position} />}
+      {/* Permanently pooled Dropped Sheriff Gun (0ms kill frame stutter!) */}
+      <PooledDroppedSheriffGun />
 
-      {/* Flying Thrown Knives */}
+      {/* 10 Dense Interactive Office Fires + Volumetric CO2 Extinguisher Smoke Stream */}
+      <FireEmergencySystem />
+
       {thrownKnives.map((k) => (
         <FlyingKnife key={k.id} position={k.position} velocity={k.velocity} />
       ))}
 
-      {/* Bullet Tracers */}
       {tracers.map((t) => (
         <TracerLine key={t.id} from={t.from} to={t.to} />
       ))}
