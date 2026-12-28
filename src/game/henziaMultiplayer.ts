@@ -1,6 +1,6 @@
 import { createClient, RealtimeChannel, SupabaseClient } from '@supabase/supabase-js';
 import { HenziaMode, henziaRefs } from './henziaRefs';
-import { CAR_PAINTS, useHenziaStore } from './henziaStore';
+import { CAR_PAINTS, TimeOfDay, useHenziaStore } from './henziaStore';
 import { LobbyMember, useGameStore } from './store';
 import { advertisePublicServer } from './supabaseMultiplayer';
 import { registerChatBroadcaster, useChatStore } from './chatStore';
@@ -77,8 +77,18 @@ function getClient(): SupabaseClient | null {
   return sbClient;
 }
 
+export function broadcastHenziaTimeOfDay(tod: TimeOfDay, clockSec: number) {
+  worldChan?.send({
+    type: 'broadcast',
+    event: 'time_sync',
+    payload: { tod, c: q2(clockSec) },
+  });
+}
+
 export function connectHenziaRoom(server: ServerConfig) {
   const code = (server.code || 'HENZIA-01').toUpperCase().trim();
+  // Strictly isolate chat history per server code so every server has its own chat!
+  useChatStore.getState().setActiveRoom(`hz:${code}`, `${server.name} (${code})`);
   if (worldChan && activeRoom === code) return;
   disconnectHenziaRoom();
 
@@ -184,6 +194,53 @@ export function connectHenziaRoom(server: ServerConfig) {
       typeof payload.c === 'string' ? payload.c : '#ffffff',
       false
     );
+  });
+
+  // Authoritative Host-Only Time of Day / Weather Sync across ALL players on this server!
+  ch.on('broadcast', { event: 'time_sync' }, ({ payload }) => {
+    const st = useGameStore.getState();
+    if (st.hostId === st.playerId) return; // Host is authoritative
+    if (!payload || typeof payload.c !== 'number') return;
+    henziaRefs.cycleClockSec = payload.c;
+    if (payload.tod === 'afternoon' || payload.tod === 'sunset' || payload.tod === 'night') {
+      useHenziaStore.getState().syncTimeOfDayPhase(payload.tod);
+    }
+  });
+
+  // Live Friend-Car Hijack / Drive Sync (lets any player get behind the wheel of an empty friend's Ferrari!)
+  ch.on('broadcast', { event: 'car_drive' }, ({ payload }) => {
+    if (!payload || typeof payload.o !== 'string' || payload.d === useGameStore.getState().playerId) return;
+    const localId = useGameStore.getState().playerId;
+    const localHz = useHenziaStore.getState();
+    if (payload.o === localId) {
+      // Someone else is driving OUR personal Ferrari while we're out of it!
+      if (localHz.mode !== 'driving' || localHz.activeRideTargetId !== null) {
+        henziaRefs.carPos.set(Number(payload.x) || 0, Number(payload.y) || 1.6, Number(payload.z) || 0);
+        henziaRefs.carYaw = Number(payload.y0) || 0;
+        henziaRefs.carPitch = Number(payload.p) || 0;
+        henziaRefs.carRoll = Number(payload.r) || 0;
+        henziaRefs.steerAngle = Number(payload.st) || 0;
+        henziaRefs.steeringWheelRad = Number(payload.sw) || 0;
+        henziaRefs.wheelSpin = Number(payload.w) || 0;
+        henziaRefs.braking = Boolean(payload.b);
+        if (typeof payload.dr === 'number') henziaRefs.doorOpen = payload.dr;
+      }
+    } else {
+      const rv = henziaRefs.remoteVehicles.get(payload.o);
+      if (rv && rv.mode !== 'driving') {
+        rv.carX = Number(payload.x) || rv.carX;
+        rv.carY = Number(payload.y) || rv.carY;
+        rv.carZ = Number(payload.z) || rv.carZ;
+        rv.carYaw = Number(payload.y0) || rv.carYaw;
+        rv.pitch = Number(payload.p) || 0;
+        rv.roll = Number(payload.r) || 0;
+        rv.steer = Number(payload.st) || 0;
+        rv.steeringWheelRad = Number(payload.sw) || 0;
+        rv.wheelSpin = Number(payload.w) || rv.wheelSpin;
+        rv.braking = Boolean(payload.b);
+        if (typeof payload.dr === 'number') rv.doorOpen = payload.dr;
+      }
+    }
   });
 
   ch.on('presence', { event: 'leave' }, ({ key }) => {
@@ -338,7 +395,9 @@ export function connectHenziaRoom(server: ServerConfig) {
       });
       cur.setOnlineStatus(true, Math.max(1, cur.lobbyMembers.length));
 
+      let tickCount = 0;
       broadcastTimer = window.setInterval(() => {
+        tickCount++;
         const g = useGameStore.getState();
         if (g.screen !== 'in_server' || g.activeServer.gameId !== 'henzia') return;
         const hz = useHenziaStore.getState();
@@ -349,6 +408,42 @@ export function connectHenziaRoom(server: ServerConfig) {
             ? henziaRefs.helicopters.find((x) => x.id === hz.activeRideTargetId)
             : null;
         const activeDoorHeli = henziaRefs.helicopters.find((x) => x.doorOpenL > 0.01 || x.doorOpenR > 0.01) || null;
+        const drivingFriendId =
+          hz.mode === 'driving' && hz.activeRideTargetId?.startsWith('friend:')
+            ? hz.activeRideTargetId.slice(7)
+            : null;
+        if (drivingFriendId) {
+          const fr = henziaRefs.remoteVehicles.get(drivingFriendId);
+          if (fr) {
+            ch.send({
+              type: 'broadcast',
+              event: 'car_drive',
+              payload: {
+                o: drivingFriendId,
+                d: g.playerId,
+                x: q2(fr.carX),
+                y: q2(fr.carY),
+                z: q2(fr.carZ),
+                y0: q2(fr.carYaw),
+                p: q2(henziaRefs.carPitch),
+                r: q2(henziaRefs.carRoll),
+                st: q2(henziaRefs.steerAngle),
+                sw: q2(henziaRefs.steeringWheelRad),
+                w: q2(fr.wheelSpin),
+                b: henziaRefs.braking ? 1 : 0,
+                dr: q2(fr.doorOpen ?? 0),
+              },
+            });
+          }
+        }
+        // Host broadcasts authoritative Time of Day / Sky clock every 2 seconds so all guests stay 100% synced!
+        if (tickCount % 40 === 0 && g.hostId === g.playerId) {
+          ch.send({
+            type: 'broadcast',
+            event: 'time_sync',
+            payload: { tod: hz.timeOfDay, c: q2(henziaRefs.cycleClockSec) },
+          });
+        }
         ch.send({
           type: 'broadcast',
           event: 'v',

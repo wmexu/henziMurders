@@ -2,12 +2,16 @@ import { useEffect, useMemo, useRef } from 'react';
 import * as THREE from 'three';
 import { useFrame } from '@react-three/fiber';
 import { henziaRefs, NpcCarLive } from '../../game/henziaRefs';
+import { henziaAudio } from '../../game/henziaAudio';
 import {
+  CAR_COLLIDER_DIMS,
   CarModelKey,
   DOWNTOWN_X_AVS,
   DOWNTOWN_Z_STS,
+  resolveOBBvsCircle2D,
   sampleWorldGround,
 } from '../../game/henziaWorld';
+import { useHenziaStore } from '../../game/henziaStore';
 import { HenziaSupercar, SupercarHandle } from './HenziaSupercar';
 
 /**
@@ -113,6 +117,9 @@ interface NpcInternal {
   laneIdx: number;
   travel: number;
   wheelRadius: number;
+  avoidOffset: number;
+  avoidSteer: number;
+  playerHitCooldown: number;
 }
 
 /** Single Hyper-Realistic NPC Traffic Car */
@@ -133,7 +140,7 @@ function NpcTrafficCar({ index, npcData }: { index: number; npcData: NpcInternal
 
     const lightsOn = henziaRefs.liveAtmo.nightWeight > 0.28;
     carRef.current?.setTelemetry({
-      steerAngle: live.stunTimer > 0 ? Math.sin(live.stunTimer * 12) * 0.25 : 0,
+      steerAngle: live.stunTimer > 0 ? Math.sin(live.stunTimer * 12) * 0.25 : item.avoidSteer,
       steeringWheelRad: 0,
       doorOpen: 0,
       doorOpenR: 0,
@@ -251,6 +258,9 @@ export function HenziaNpcTraffic() {
         laneIdx,
         travel,
         wheelRadius: roster.modelKey === 'g63' ? 0.395 : 0.355,
+        avoidOffset: 0,
+        avoidSteer: 0,
+        playerHitCooldown: 0,
       });
     }
     return arr;
@@ -268,8 +278,12 @@ export function HenziaNpcTraffic() {
     const dt = Math.min(rawDelta, 0.05);
     const fx = henziaRefs.focusPos.x;
     const fz = henziaRefs.focusPos.z;
-    const carX = henziaRefs.carPos.x;
-    const carZ = henziaRefs.carPos.z;
+    const drv = henziaRefs.activeDriveCar;
+    const carX = drv.active ? drv.x : henziaRefs.carPos.x;
+    const carZ = drv.active ? drv.z : henziaRefs.carPos.z;
+    const playerOnFoot = useHenziaStore.getState().mode === 'on_foot';
+    const footX = henziaRefs.footPos.x;
+    const footZ = henziaRefs.footPos.z;
 
     for (let i = 0; i < npcData.length; i++) {
       const item = npcData[i];
@@ -309,18 +323,23 @@ export function HenziaNpcTraffic() {
       live.pitchShock *= Math.exp(-7 * dt);
       const lane = TRAFFIC_LANES[item.laneIdx];
 
-      // 2. Check spacing ahead against player car, parked cars, and other NPC cars in same lane -> realistic braking!
-      const fwdX = -Math.sin(live.yaw);
-      const fwdZ = -Math.cos(live.yaw);
+      // 2. Smart Braking + Lateral Swerving around on-foot Player, player cars, parked cars & traffic ahead!
+      if (item.playerHitCooldown > 0) item.playerHitCooldown = Math.max(0, item.playerHitCooldown - dt);
+      const laneW0 = laneToWorld(lane, item.travel);
+      const baseFwdX = -Math.sin(laneW0.yaw);
+      const baseFwdZ = -Math.cos(laneW0.yaw);
+      const baseRightX = Math.cos(laneW0.yaw);
+      const baseRightZ = -Math.sin(laneW0.yaw);
       let desiredSpd = lane.baseSpeed;
       let braking = false;
+      let targetAvoid = 0;
 
       const checkObstacleAhead = (ox: number, oz: number, minGap: number) => {
         const dx = ox - live.x;
         const dz = oz - live.z;
-        const along = dx * fwdX + dz * fwdZ;
+        const along = dx * baseFwdX + dz * baseFwdZ;
         if (along > 0.5 && along < minGap) {
-          const lat = Math.abs(dx * -fwdZ + dz * fwdX);
+          const lat = Math.abs(dx * baseRightX + dz * baseRightZ);
           if (lat < 2.8) {
             const f = Math.max(0, (along - 6.2) / Math.max(1, minGap - 6.2));
             desiredSpd = Math.min(desiredSpd, lane.baseSpeed * f);
@@ -328,6 +347,44 @@ export function HenziaNpcTraffic() {
           }
         }
       };
+
+      // Smart On-Foot Player Detection:
+      //  - If player walks directly in front of the NPC car's lane corridor (up to 30m ahead), NPC BRAKES HARD & swerves slightly!
+      //  - If player jumps out too close and NPC can't stop in time (speed > 3.8 m/s & OBB hit), knocks player into a 1.8s ragdoll!
+      if (playerOnFoot) {
+        const pdx = footX - live.x;
+        const pdz = footZ - live.z;
+        const pAlong = pdx * baseFwdX + pdz * baseFwdZ;
+        const pLat = pdx * baseRightX + pdz * baseRightZ;
+        if (pAlong > 1.2 && pAlong < 30 && Math.abs(pLat) < 2.35) {
+          // Emergency brake + gentle swerve away from player's side!
+          const stopFactor = Math.max(0, (pAlong - 4.8) / 22.0);
+          desiredSpd = Math.min(desiredSpd, lane.baseSpeed * stopFactor * stopFactor);
+          braking = true;
+          if (pAlong < 24 && Math.abs(pLat) < 1.9) {
+            targetAvoid = pLat >= 0 ? -2.3 : 2.3;
+          }
+        }
+
+        // Exact OBB-vs-Player check: if NPC couldn't stop in time, knock player down into brief ragdoll!
+        if (item.playerHitCooldown <= 0 && live.speed > 3.8) {
+          const dims = CAR_COLLIDER_DIMS[live.modelKey] ?? CAR_COLLIDER_DIMS.ferrari;
+          const pHit = resolveOBBvsCircle2D(live.x, live.z, live.yaw, dims.hw, dims.hl, footX, footZ, 0.45);
+          if (pHit.hit) {
+            item.playerHitCooldown = 2.2;
+            const knock = Math.min(13.5, 4.2 + live.speed * 0.58);
+            henziaRefs.pendingPlayerRagdoll = {
+              vx: pHit.nx * knock * 0.65 + baseFwdX * live.speed * 0.45,
+              vz: pHit.nz * knock * 0.65 + baseFwdZ * live.speed * 0.45,
+              intensity: Math.min(0.85, live.speed / 22),
+            };
+            henziaAudio.playCarCrash(Math.min(0.65, 0.25 + live.speed / 28));
+            live.speed *= 0.35;
+            live.braking = true;
+            live.pitchShock = -0.09;
+          }
+        }
+      }
 
       checkObstacleAhead(carX, carZ, 22);
       for (let p = 0; p < henziaRefs.parkedCars.length; p++) {
@@ -338,16 +395,24 @@ export function HenziaNpcTraffic() {
         checkObstacleAhead(npcData[j].live.x, npcData[j].live.z, 18);
       }
 
-      const accelRate = desiredSpd < live.speed ? 14 : 6.5;
+      const prevAvoid = item.avoidOffset;
+      item.avoidOffset += (targetAvoid - item.avoidOffset) * Math.min(1, dt * (targetAvoid !== 0 ? 3.8 : 2.0));
+      const avoidVel = (item.avoidOffset - prevAvoid) / Math.max(dt, 0.001);
+      item.avoidSteer = Math.max(-0.32, Math.min(0.32, -avoidVel * 0.09));
+
+      const accelRate = desiredSpd < live.speed ? (braking ? 18 : 14) : 6.5;
       live.speed += (desiredSpd - live.speed) * Math.min(1, dt * accelRate);
-      live.braking = braking && live.speed < lane.baseSpeed * 0.85;
+      live.braking = braking && live.speed < lane.baseSpeed * 0.92;
       live.wheelSpin -= (live.speed / item.wheelRadius) * dt;
 
       item.travel += lane.dir * live.speed * dt;
 
       // 3. Recycle cleanly onto nearby busy road if car travels > 195m away from player or reaches lane end!
-      const w = laneToWorld(lane, item.travel);
-      const distPlayer = Math.hypot(w.x - fx, w.z - fz);
+      const wBase = laneToWorld(lane, item.travel);
+      const wx = wBase.x + baseRightX * item.avoidOffset;
+      const wz = wBase.z + baseRightZ * item.avoidOffset;
+      const wYaw = wBase.yaw + Math.max(-0.22, Math.min(0.22, -avoidVel * 0.045));
+      const distPlayer = Math.hypot(wx - fx, wz - fz);
       if (distPlayer > 195 || item.travel < lane.minCoord || item.travel > lane.maxCoord) {
         const sp = pickBestSpawnNearPlayer(fx, fz, i * 17 + Math.floor(performance.now() * 0.002));
         const newLane = TRAFFIC_LANES[sp.laneIdx];
@@ -356,6 +421,8 @@ export function HenziaNpcTraffic() {
         if (Math.hypot(nw.x - fx, nw.z - fz) > 42) {
           item.laneIdx = sp.laneIdx;
           item.travel = sp.travel;
+          item.avoidOffset = 0;
+          item.avoidSteer = 0;
           live.x = nw.x;
           live.z = nw.z;
           live.yaw = nw.yaw;
@@ -366,9 +433,9 @@ export function HenziaNpcTraffic() {
         }
       }
 
-      live.x = w.x;
-      live.z = w.z;
-      live.yaw = w.yaw;
+      live.x = wx;
+      live.z = wz;
+      live.yaw = wYaw;
       const g = sampleWorldGround(live.x, live.z);
       live.y = Math.max(0.2, g.y + (g.surface === 'bridge' ? 0.082 : 0.055));
     }

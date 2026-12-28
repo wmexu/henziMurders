@@ -2,8 +2,9 @@ import { useEffect, useState } from 'react';
 import { ChevronLeft, ChevronRight, HelpCircle, Minus, Plus, Settings, Users } from 'lucide-react';
 import { useGameStore } from '../game/store';
 import { disconnectRoom } from '../game/supabaseMultiplayer';
-import { disconnectHenziaRoom } from '../game/henziaMultiplayer';
+import { disconnectHenziaRoom, broadcastHenziaTimeOfDay } from '../game/henziaMultiplayer';
 import { henziaAudio } from '../game/henziaAudio';
+import { henziaRefs } from '../game/henziaRefs';
 import { CAR_PAINTS, useHenziaStore } from '../game/henziaStore';
 
 type MenuTab = 'people' | 'settings' | 'help';
@@ -73,8 +74,15 @@ export function EscapeMenu() {
   } = useGameStore();
 
   const isHenzia = activeServer.gameId === 'henzia';
+  const isHost = hostId === playerId;
   const timeOfDay = useHenziaStore((s) => s.timeOfDay);
   const cycleTimeOfDay = useHenziaStore((s) => s.cycleTimeOfDay);
+  const handleHostCycleTime = () => {
+    if (!isHost) return;
+    cycleTimeOfDay();
+    const nextTod = useHenziaStore.getState().timeOfDay;
+    broadcastHenziaTimeOfDay(nextTod, henziaRefs.cycleClockSec);
+  };
   const carPaintId = useHenziaStore((s) => s.carPaintId);
   const setCarPaint = useHenziaStore((s) => s.setCarPaint);
   const currentPaint = CAR_PAINTS.find((p) => p.id === carPaintId) ?? CAR_PAINTS[0];
@@ -668,13 +676,17 @@ export function EscapeMenu() {
                           borderRadius: '14px',
                           backgroundColor: '#0c0c0c',
                           border: '1px solid rgba(255,255,255,0.08)',
+                          opacity: isHost ? 1 : 0.58,
                         }}
                       >
-                        <span style={{ fontSize: '14px', fontWeight: 500, color: '#ffffff' }}>Time of Day</span>
+                        <span style={{ fontSize: '14px', fontWeight: 500, color: '#ffffff' }}>
+                          Time of Day {!isHost && <span style={{ fontSize: '11.5px', color: '#888888', marginLeft: '6px' }}>(Host only)</span>}
+                        </span>
                         <div style={{ display: 'flex', alignItems: 'center', gap: '16px', width: '260px', justifyContent: 'space-between' }}>
                           <button
-                            onClick={cycleTimeOfDay}
-                            style={{ background: 'none', border: 'none', color: '#ffffff', cursor: 'pointer', display: 'flex' }}
+                            onClick={handleHostCycleTime}
+                            disabled={!isHost}
+                            style={{ background: 'none', border: 'none', color: isHost ? '#ffffff' : '#555555', cursor: isHost ? 'pointer' : 'not-allowed', display: 'flex' }}
                           >
                             <ChevronLeft size={18} />
                           </button>
@@ -682,8 +694,9 @@ export function EscapeMenu() {
                             {timeOfDay}
                           </span>
                           <button
-                            onClick={cycleTimeOfDay}
-                            style={{ background: 'none', border: 'none', color: '#ffffff', cursor: 'pointer', display: 'flex' }}
+                            onClick={handleHostCycleTime}
+                            disabled={!isHost}
+                            style={{ background: 'none', border: 'none', color: isHost ? '#ffffff' : '#555555', cursor: isHost ? 'pointer' : 'not-allowed', display: 'flex' }}
                           >
                             <ChevronRight size={18} />
                           </button>

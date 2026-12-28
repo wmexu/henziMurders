@@ -989,6 +989,138 @@ export const HELICOPTER_SPAWNS: HelicopterSpawnDef[] = [
 
 export type CarModelKey = 'ferrari' | 'g63' | 'aventador' | 'porsche918';
 
+/** Exact real-world oriented bounding box half-extents (meters) matching our Blender-rigged GLBs (0% FPS overhead!) */
+export const CAR_COLLIDER_DIMS: Record<CarModelKey, { hw: number; hl: number }> = {
+  ferrari: { hw: 1.00, hl: 2.28 },
+  g63: { hw: 1.06, hl: 2.42 },
+  aventador: { hw: 1.11, hl: 2.38 },
+  porsche918: { hw: 1.16, hl: 2.32 },
+};
+
+/**
+ * Ultra-fast zero-allocation 2D Separating Axis Theorem (SAT) OBB-vs-OBB car collision solver (<0.002ms per pair).
+ * Returns pushout normal (nx, nz) pointing FROM B TO A, overlap depth, and approximate contact point (cx, cz).
+ */
+export function resolveOBBCollision2D(
+  ax: number,
+  az: number,
+  aYaw: number,
+  aHW: number,
+  aHL: number,
+  bx: number,
+  bz: number,
+  bYaw: number,
+  bHW: number,
+  bHL: number
+): { hit: boolean; nx: number; nz: number; overlap: number; cx: number; cz: number } {
+  const dx = ax - bx;
+  const dz = az - bz;
+  const maxR = Math.hypot(aHW, aHL) + Math.hypot(bHW, bHL);
+  if (dx * dx + dz * dz > maxR * maxR) {
+    return { hit: false, nx: 0, nz: 0, overlap: 0, cx: 0, cz: 0 };
+  }
+
+  // Local right (+X) and forward (-Z) unit axes for both OBBs
+  const aRx = Math.cos(aYaw);
+  const aRz = -Math.sin(aYaw);
+  const aFx = -Math.sin(aYaw);
+  const aFz = -Math.cos(aYaw);
+
+  const bRx = Math.cos(bYaw);
+  const bRz = -Math.sin(bYaw);
+  const bFx = -Math.sin(bYaw);
+  const bFz = -Math.cos(bYaw);
+
+  let minOverlap = Infinity;
+  let bestNx = 1;
+  let bestNz = 0;
+
+  const testAxis = (ux: number, uz: number): boolean => {
+    const centerDist = dx * ux + dz * uz;
+    const ra =
+      Math.abs(aRx * ux + aRz * uz) * aHW + Math.abs(aFx * ux + aFz * uz) * aHL;
+    const rb =
+      Math.abs(bRx * ux + bRz * uz) * bHW + Math.abs(bFx * ux + bFz * uz) * bHL;
+    const ov = ra + rb - Math.abs(centerDist);
+    if (ov <= 0) return false;
+    if (ov < minOverlap) {
+      minOverlap = ov;
+      const sign = centerDist >= 0 ? 1 : -1;
+      bestNx = ux * sign;
+      bestNz = uz * sign;
+    }
+    return true;
+  };
+
+  if (!testAxis(aRx, aRz)) return { hit: false, nx: 0, nz: 0, overlap: 0, cx: 0, cz: 0 };
+  if (!testAxis(aFx, aFz)) return { hit: false, nx: 0, nz: 0, overlap: 0, cx: 0, cz: 0 };
+  if (!testAxis(bRx, bRz)) return { hit: false, nx: 0, nz: 0, overlap: 0, cx: 0, cz: 0 };
+  if (!testAxis(bFx, bFz)) return { hit: false, nx: 0, nz: 0, overlap: 0, cx: 0, cz: 0 };
+
+  return {
+    hit: true,
+    nx: bestNx,
+    nz: bestNz,
+    overlap: minOverlap,
+    cx: (ax + bx) * 0.5,
+    cz: (az + bz) * 0.5,
+  };
+}
+
+/** Exact 2D OBB-vs-Circle solver (car bumper/sides vs human capsule!) — normal points FROM box TO circle */
+export function resolveOBBvsCircle2D(
+  boxX: number,
+  boxZ: number,
+  boxYaw: number,
+  hw: number,
+  hl: number,
+  cx: number,
+  cz: number,
+  radius: number
+): { hit: boolean; nx: number; nz: number; overlap: number } {
+  const dx = cx - boxX;
+  const dz = cz - boxZ;
+  const maxR = Math.hypot(hw, hl) + radius;
+  if (dx * dx + dz * dz > maxR * maxR) {
+    return { hit: false, nx: 0, nz: 0, overlap: 0 };
+  }
+  const rx = Math.cos(boxYaw);
+  const rz = -Math.sin(boxYaw);
+  const fx = -Math.sin(boxYaw);
+  const fz = -Math.cos(boxYaw);
+
+  const localX = dx * rx + dz * rz;
+  const localZ = dx * fx + dz * fz;
+  const clampedX = Math.max(-hw, Math.min(hw, localX));
+  const clampedZ = Math.max(-hl, Math.min(hl, localZ));
+  const diffX = localX - clampedX;
+  const diffZ = localZ - clampedZ;
+  const distSq = diffX * diffX + diffZ * diffZ;
+  if (distSq >= radius * radius) {
+    return { hit: false, nx: 0, nz: 0, overlap: 0 };
+  }
+  if (distSq > 1e-6) {
+    const dist = Math.sqrt(distSq);
+    const lnx = diffX / dist;
+    const lnz = diffZ / dist;
+    return {
+      hit: true,
+      nx: rx * lnx + fx * lnz,
+      nz: rz * lnx + fz * lnz,
+      overlap: radius - dist,
+    };
+  }
+  // Circle center is inside OBB: push out along nearest face
+  const penX = hw - Math.abs(localX);
+  const penZ = hl - Math.abs(localZ);
+  if (penX < penZ) {
+    const s = localX >= 0 ? 1 : -1;
+    return { hit: true, nx: rx * s, nz: rz * s, overlap: penX + radius };
+  }
+  const s = localZ >= 0 ? 1 : -1;
+  return { hit: true, nx: fx * s, nz: fz * s, overlap: penZ + radius };
+}
+
 export interface ParkedCarSpawnDef {
   id: string;
   modelKey: CarModelKey;

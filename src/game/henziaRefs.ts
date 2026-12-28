@@ -244,6 +244,20 @@ export const henziaRefs = {
   // Active car ID: 'own' = personal Ferrari, or 'parked_g63' | 'parked_aventador' | 'parked_porsche918'!
   activeCarId: 'own' as string,
   activeCarModelKey: 'ferrari' as CarModelKey,
+  /** Live snapshot of whichever car the local player is currently driving (Ferrari, G63, Aventador, Porsche 918, or Friend's car!) */
+  activeDriveCar: {
+    active: false,
+    modelKey: 'ferrari' as CarModelKey,
+    x: HERO_CAR_SPAWN.x,
+    y: HERO_CAR_SPAWN.y,
+    z: HERO_CAR_SPAWN.z,
+    yaw: HERO_CAR_SPAWN.yaw,
+    vx: 0,
+    vz: 0,
+    speedMs: 0,
+  },
+  /** Written by NPC traffic when an oncoming car couldn't brake in time -> triggers brief 1.8s player ragdoll! */
+  pendingPlayerRagdoll: null as { vx: number; vz: number; intensity: number } | null,
 
   // 3 Brand-New Hyper-Realistic Parked Drivable Roadside Cars (AMG G63, Aventador, Porsche 918!)
   parkedCars: createInitialParkedCars(),

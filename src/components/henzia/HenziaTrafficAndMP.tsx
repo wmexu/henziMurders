@@ -114,8 +114,11 @@ function RemotePlayerCar({ id }: { id: string }) {
     }
 
     // 2. Smoothly update the remote player's Ferrari 458 (drives when driving, stays parked when on_foot!)
+    const localDrivingThisFriendCar =
+      useHenziaStore.getState().mode === 'driving' &&
+      useHenziaStore.getState().activeRideTargetId === `friend:${id}`;
     const alpha = Math.min(1, dt * 14);
-    if (!initCarRef.current) {
+    if (!initCarRef.current || localDrivingThisFriendCar) {
       smoothCarPos.current.set(rv.carX, rv.carY, rv.carZ);
       smoothCarYaw.current = rv.carYaw;
       initCarRef.current = true;
@@ -145,7 +148,7 @@ function RemotePlayerCar({ id }: { id: string }) {
       }
     }
 
-    const drivingNow = rv.mode === 'driving';
+    const drivingNow = rv.mode === 'driving' || localDrivingThisFriendCar;
     carRef.current?.setTelemetry({
       steerAngle: drivingNow ? rv.steer : 0,
       steeringWheelRad: drivingNow ? (rv.steeringWheelRad ?? rv.steer * 10) : 0,
@@ -241,8 +244,29 @@ function RemotePlayerCar({ id }: { id: string }) {
     }
   }
 
-  const isDrivingOwnCar = remoteMode === 'driving';
+  const isLocalDrivingThisCar = localMode === 'driving' && localRideTarget === `friend:${id}`;
+  const isDrivingOwnCar = remoteMode === 'driving' && !initial?.rideTargetId;
   const isOnFoot = remoteMode === 'on_foot';
+
+  const localThiefOp: Operative | null =
+    isLocalDrivingThisCar && cameraMode === 'tps'
+      ? {
+          id: localPlayerId,
+          name: localPlayerName,
+          role: 'innocent',
+          isBot: false,
+          alive: true,
+          position: [0, 0, 0],
+          yaw: 0,
+          speed: 0,
+          weaponEquipped: false,
+          crouching: false,
+          grounded: true,
+          velY: 0,
+          accessory: 'none',
+          suitAccent: localPlayerAccent,
+        }
+      : null;
 
   return (
     <group>
@@ -285,6 +309,20 @@ function RemotePlayerCar({ id }: { id: string }) {
               </div>
             </Html>
           </>
+        )}
+
+        {localThiefOp && (
+          <group position={[-0.346, 0.0, -0.025]} rotation={[0, Math.PI, 0]} scale={0.88}>
+            <Suspense fallback={null}>
+              <OperativeAvatar
+                operative={localThiefOp}
+                showLabel={false}
+                drivingMode
+                getSteeringWheelRad={() => henziaRefs.steeringWheelRad}
+                getDoorOpen={() => henziaRefs.remoteVehicles.get(id)?.doorOpen ?? 0}
+              />
+            </Suspense>
+          </group>
         )}
 
         {/* Right-Hand Passenger Bucket Seat (allows a 2nd player to ride inside a friend's Ferrari 458 Spider!) */}

@@ -540,6 +540,7 @@ export function HomeAndServers() {
                           width: '100%',
                           height: '100%',
                           objectFit: 'cover',
+                          objectPosition: 'center center',
                           transition: 'transform 350ms ease',
                           transform: hoveredCard === 'henzia' ? 'scale(1.03)' : 'scale(1)',
                         }}
@@ -639,7 +640,12 @@ export function HomeAndServers() {
                   <img
                     src={isHenziaSelected ? '/previews/henzia_cover.jpg' : '/previews/preview_conference.jpg'}
                     alt={isHenziaSelected ? 'HENZIA Vice Coast' : 'Floor 24 Conference'}
-                    style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                    style={{
+                      width: '100%',
+                      height: '100%',
+                      objectFit: 'cover',
+                      objectPosition: isHenziaSelected ? 'center 56%' : 'center center',
+                    }}
                   />
                   <div
                     style={{
@@ -671,6 +677,7 @@ export function HomeAndServers() {
                           height: '82px',
                           borderRadius: '18px',
                           objectFit: 'cover',
+                          objectPosition: isHenziaSelected ? '70% 62%' : 'center center',
                           border: '1px solid rgba(255, 255, 255, 0.16)',
                         }}
                       />

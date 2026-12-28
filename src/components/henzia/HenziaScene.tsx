@@ -110,7 +110,7 @@ export default function HenziaScene() {
       <Canvas
         shadows
         dpr={dpr}
-        camera={{ fov: 66, near: 0.42, far: 5200, position: [124.2, 3.6, 153] }}
+        camera={{ fov: 66, near: 0.12, far: 5200, position: [124.2, 3.6, 153] }}
         gl={{
           antialias: true,
           powerPreference: 'high-performance',

@@ -196,6 +196,7 @@ export async function advertisePublicServer(cfg: ServerConfig | null) {
 
 export function connectRoom(serverCfg: ServerConfig) {
   const cleanCode = serverCfg.code.toUpperCase().trim() || 'FLOOR24';
+  useChatStore.getState().setActiveRoom(`mm:${cleanCode}`, `${serverCfg.name} (${cleanCode})`);
   if (activeChannel && activeRoomName === cleanCode) return;
 
   disconnectRoom();
