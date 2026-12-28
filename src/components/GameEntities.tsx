@@ -6,7 +6,10 @@ import { useGameStore } from '../game/store';
 import {
   broadcastBlackoutStart,
   broadcastDiscoStart,
+  broadcastElimination,
+  broadcastRoundOver,
   broadcastRoundStart,
+  broadcastShot,
 } from '../game/supabaseMultiplayer';
 import { OperativeAvatar } from './OperativeAvatar';
 import { FireEmergencySystem } from './FireEmergencySystem';
@@ -140,8 +143,14 @@ export function GameEntities() {
       onHostStartBlackout: broadcastBlackoutStart,
       onHostStartRound: broadcastRoundStart,
       onHostStartDisco: broadcastDiscoStart,
+      onRoundOver: broadcastRoundOver,
+      onThrownKnifeKill: (targetId, killerName) => broadcastElimination(targetId, killerName, 'thrown_knife'),
     });
-    updateBots(dt);
+    updateBots(dt, {
+      onBotShot: broadcastShot,
+      onBotElimination: (targetId, killerName, method) => broadcastElimination(targetId, killerName, method),
+      onRoundOver: broadcastRoundOver,
+    });
   });
 
   return (

@@ -151,23 +151,44 @@ interface GameStore {
   triggerBlackout: () => void;
   buildRoundPayload: () => SyncedRoundPayload;
   applySyncedRoundStart: (payload: SyncedRoundPayload) => void;
+  applySyncedRoundOver: (winner: 'innocents' | 'murderer', reason: string, stats: RoundStatRow[]) => void;
 
   tickGameLoop: (dt: number, callbacks?: {
     onHostStartBlackout?: () => void;
     onHostStartRound?: (payload: SyncedRoundPayload) => void;
     onHostStartDisco?: () => void;
+    onRoundOver?: (winner: 'innocents' | 'murderer', reason: string, stats: RoundStatRow[]) => void;
+    onThrownKnifeKill?: (targetId: string, killerName: string) => void;
   }) => void;
   collectCoin: (coinId: string, remote?: boolean) => void;
   pickupDroppedGun: (pickerId?: string, pickerName?: string) => void;
-  eliminateTarget: (targetId: string, killerName: string, method: 'knife' | 'gun' | 'thrown_knife') => void;
-  eliminateLocalPlayer: (killerName: string) => void;
+  eliminateTarget: (
+    targetId: string,
+    killerName: string,
+    method: 'knife' | 'gun' | 'thrown_knife',
+    callbacks?: {
+      onSelfEliminated?: (playerId: string, killerName: string) => void;
+      onRoundOver?: (winner: 'innocents' | 'murderer', reason: string, stats: RoundStatRow[]) => void;
+    }
+  ) => void;
+  eliminateLocalPlayer: (
+    killerName: string,
+    onRoundOver?: (winner: 'innocents' | 'murderer', reason: string, stats: RoundStatRow[]) => void
+  ) => void;
   addTracer: (from: [number, number, number], to: [number, number, number]) => void;
   spawnThrownKnife: (pos: [number, number, number], dir: [number, number, number], ownerId?: string) => void;
   setAttackCooldown: (ms: number) => void;
   setThrowCooldown: (ms: number) => void;
   upsertRemoteOperative: (op: Partial<Operative> & { id: string }) => void;
   removeRemoteOperative: (id: string) => void;
-  updateBots: (dt: number) => void;
+  updateBots: (
+    dt: number,
+    callbacks?: {
+      onBotShot?: (from: [number, number, number], to: [number, number, number]) => void;
+      onBotElimination?: (targetId: string, killerName: string, method: 'knife' | 'gun') => void;
+      onRoundOver?: (winner: 'innocents' | 'murderer', reason: string, stats: RoundStatRow[]) => void;
+    }
+  ) => void;
 }
 
 const randomId = () => `op_${Math.random().toString(36).slice(2, 9)}`;
@@ -757,14 +778,14 @@ export const useGameStore = create<GameStore>((set, get) => ({
     for (let i = 0; i < botsCount; i++) botIds.push(`bot_${i}`);
     const allIds = [...humanIds, ...botIds];
 
-    // Fairly distribute 1 Murderer + 1 Sheriff (preferring human players when >= 2 humans!)
-    const humanPool = [...humanIds].sort(() => Math.random() - 0.5);
-    const allPool = [...allIds].sort(() => Math.random() - 0.5);
-    const murdererId = totalHumans >= 2 ? humanPool[0] : allPool[0];
-    const sheriffId =
-      totalHumans >= 2
-        ? humanPool[1]
-        : allPool.find((id) => id !== murdererId) || allPool[0];
+    // Fairly distribute 1 Murderer + 1 Sheriff across ALL players AND bots (unbiased Fisher-Yates shuffle!)
+    const allPool = [...allIds];
+    for (let i = allPool.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [allPool[i], allPool[j]] = [allPool[j], allPool[i]];
+    }
+    const murdererId = allPool[0];
+    const sheriffId = allPool.length > 1 ? allPool[1] : allPool[0];
 
     allIds.forEach((id, idx) => {
       roles[id] = id === murdererId ? 'murderer' : id === sheriffId ? 'sheriff' : 'innocent';
@@ -893,6 +914,20 @@ export const useGameStore = create<GameStore>((set, get) => ({
     }));
   },
 
+  applySyncedRoundOver: (winner, reason, stats) => {
+    const s = get();
+    if (s.phase === 'round_over' || s.phase === 'disco_lobby' || s.phase === 'blackout') return;
+    soundEngine.setExtinguisherSpraying(false);
+    set({
+      phase: 'round_over',
+      phaseTimer: 3.0,
+      roundWinner: winner,
+      roundReason: reason,
+      roundStats: stats && stats.length > 0 ? stats : computeStats(s),
+      isSprayingExtinguisher: false,
+    });
+  },
+
   collectCoin: (coinId, remote = false) => {
     const s = get();
     const target = s.coins.find((c) => c.id === coinId && !c.collected);
@@ -930,8 +965,9 @@ export const useGameStore = create<GameStore>((set, get) => ({
     }
   },
 
-  eliminateTarget: (targetId, killerName, _method) => {
+  eliminateTarget: (targetId, killerName, _method, callbacks) => {
     const s = get();
+    if (s.phase !== 'playing') return;
     const target = s.operatives.find((o) => o.id === targetId);
     if (!target || !target.alive) return;
 
@@ -962,13 +998,16 @@ export const useGameStore = create<GameStore>((set, get) => ({
 
     if (target.role === 'murderer') {
       const nextState = get();
+      const stats = computeStats(nextState);
+      const reason = `${killerName} neutralized the Murderer.`;
       set({
         phase: 'round_over',
         phaseTimer: 3.0,
         roundWinner: 'innocents',
-        roundReason: `${killerName} neutralized the Murderer.`,
-        roundStats: computeStats(nextState),
+        roundReason: reason,
+        roundStats: stats,
       });
+      callbacks?.onRoundOver?.('innocents', reason, stats);
       return;
     }
 
@@ -985,32 +1024,35 @@ export const useGameStore = create<GameStore>((set, get) => ({
         droppedGun: { position: [s.playerPos[0], 0.35, s.playerPos[2]], active: true },
         damageFlash: 1.0,
       });
-      return;
+      callbacks?.onSelfEliminated?.(s.playerId, `${s.playerName} (misfire)`);
     }
 
     // If the currently spectated operative just died, auto-switch to next alive player!
-    if (!s.playerAlive && s.spectateTargetId === targetId) {
+    if (!get().playerAlive && s.spectateTargetId === targetId) {
       const nextAlive = updatedOps.find((o) => o.alive);
       set({ spectateTargetId: nextAlive ? nextAlive.id : null });
     }
 
+    const curAfter = get();
     const aliveNonMurderers =
       updatedOps.filter((o) => o.alive && o.role !== 'murderer').length +
-      (get().playerAlive && s.playerRole !== 'murderer' ? 1 : 0);
+      (curAfter.playerAlive && curAfter.playerRole !== 'murderer' ? 1 : 0);
 
     if (aliveNonMurderers === 0) {
-      const nextState = get();
+      const stats = computeStats(curAfter);
+      const reason = 'The Murderer eliminated every operative.';
       set({
         phase: 'round_over',
         phaseTimer: 3.0,
         roundWinner: 'murderer',
-        roundReason: 'The Murderer eliminated every operative.',
-        roundStats: computeStats(nextState),
+        roundReason: reason,
+        roundStats: stats,
       });
+      callbacks?.onRoundOver?.('murderer', reason, stats);
     }
   },
 
-  eliminateLocalPlayer: (killerName) => {
+  eliminateLocalPlayer: (killerName, onRoundOver) => {
     const s = get();
     if (!s.playerAlive || s.phase !== 'playing') return;
     soundEngine.playElimination();
@@ -1036,25 +1078,31 @@ export const useGameStore = create<GameStore>((set, get) => ({
 
     if (s.playerRole === 'murderer') {
       const nextState = get();
+      const stats = computeStats(nextState);
+      const reason = `${killerName} stopped the Murderer.`;
       set({
         phase: 'round_over',
         phaseTimer: 3.0,
         roundWinner: 'innocents',
-        roundReason: `${killerName} stopped the Murderer.`,
-        roundStats: computeStats(nextState),
+        roundReason: reason,
+        roundStats: stats,
       });
+      onRoundOver?.('innocents', reason, stats);
     } else {
       // Only end round when ALL non-murderers (both players & bots) are eliminated — lets dead player spectate others!
       const aliveNonMurderers = s.operatives.filter((o) => o.alive && o.role !== 'murderer').length;
       if (aliveNonMurderers === 0) {
         const nextState = get();
+        const stats = computeStats(nextState);
+        const reason = `Eliminated by ${killerName}.`;
         set({
           phase: 'round_over',
           phaseTimer: 3.0,
           roundWinner: 'murderer',
-          roundReason: `Eliminated by ${killerName}.`,
-          roundStats: computeStats(nextState),
+          roundReason: reason,
+          roundStats: stats,
         });
+        onRoundOver?.('murderer', reason, stats);
       }
     }
   },
@@ -1093,13 +1141,22 @@ export const useGameStore = create<GameStore>((set, get) => ({
         };
       }
       const next = [...s.operatives];
-      // Preserve existing valid name/accessory/suitAccent if incoming partial packet didn't specify them!
+      const existing = next[idx];
+      // CRITICAL: During active 'playing' phase, NEVER allow a stale in-flight mv/bots packet to resurrect an already dead operative!
+      const safeAlive =
+        s.phase === 'playing' && !existing.alive
+          ? false
+          : op.alive !== undefined
+          ? op.alive
+          : existing.alive;
       next[idx] = {
-        ...next[idx],
+        ...existing,
         ...op,
-        name: op.name || next[idx].name,
-        accessory: op.accessory ?? next[idx].accessory,
-        suitAccent: op.suitAccent || next[idx].suitAccent,
+        alive: safeAlive,
+        role: op.role ?? existing.role,
+        name: op.name || existing.name,
+        accessory: op.accessory ?? existing.accessory,
+        suitAccent: op.suitAccent || existing.suitAccent,
       };
       return { operatives: next };
     }),
@@ -1184,7 +1241,10 @@ export const useGameStore = create<GameStore>((set, get) => ({
           if (!op.alive || op.id === k.ownerId) continue;
           const d = Math.hypot(op.position[0] - nx, op.position[2] - nz);
           if (d < 0.72 && Math.abs(ny - 1.05) < 0.9) {
-            get().eliminateTarget(op.id, s.playerName, 'thrown_knife');
+            get().eliminateTarget(op.id, s.playerName, 'thrown_knife', {
+              onRoundOver: callbacks?.onRoundOver,
+            });
+            callbacks?.onThrownKnifeKill?.(op.id, s.playerName);
             hit = true;
             break;
           }
@@ -1234,9 +1294,9 @@ export const useGameStore = create<GameStore>((set, get) => ({
     }
 
     if (s.phase === 'round_over') {
-      const nextT = Math.max(0, s.phaseTimer - dt);
-      set({ phaseTimer: nextT, tracers, damageFlash, thrownKnives: survivingKnives });
-      // Automatically flow straight into 10-second DISKOTEKA lobby after 3s stats!
+      const nextT = s.phaseTimer - dt;
+      set({ phaseTimer: Math.max(0, nextT), tracers, damageFlash, thrownKnives: survivingKnives });
+      // Host transitions cleanly after 3s into 10-second DISKOTEKA lobby!
       if (nextT <= 0 && isHost) {
         get().startDiscoLobby();
         callbacks?.onHostStartDisco?.();
@@ -1249,19 +1309,66 @@ export const useGameStore = create<GameStore>((set, get) => ({
       const unlocked = s.itemsUnlocked || nextUnlock <= 0;
       const nextTime = Math.max(0, s.roundTimeLeft - dt);
 
+      // Authoritative Host safety check: if all non-murderers are dead OR murderer is dead (e.g. disconnected!), end round cleanly!
+      if (isHost) {
+        const curState = get();
+        const murdererAlive =
+          (curState.playerRole === 'murderer' && curState.playerAlive) ||
+          curState.operatives.some((o) => o.role === 'murderer' && o.alive);
+        const anyNonMurdererAlive =
+          (curState.playerRole !== 'murderer' && curState.playerAlive) ||
+          curState.operatives.some((o) => o.role !== 'murderer' && o.alive);
+
+        if (!murdererAlive) {
+          const stats = computeStats(curState);
+          const reason = 'The Murderer was eliminated.';
+          set({
+            phase: 'round_over',
+            phaseTimer: 3.0,
+            roundWinner: 'innocents',
+            roundReason: reason,
+            roundStats: stats,
+            tracers,
+            damageFlash,
+            thrownKnives: survivingKnives,
+          });
+          callbacks?.onRoundOver?.('innocents', reason, stats);
+          return;
+        }
+        if (!anyNonMurdererAlive) {
+          const stats = computeStats(curState);
+          const reason = 'The Murderer eliminated every operative.';
+          set({
+            phase: 'round_over',
+            phaseTimer: 3.0,
+            roundWinner: 'murderer',
+            roundReason: reason,
+            roundStats: stats,
+            tracers,
+            damageFlash,
+            thrownKnives: survivingKnives,
+          });
+          callbacks?.onRoundOver?.('murderer', reason, stats);
+          return;
+        }
+      }
+
       if (nextTime <= 0) {
         const nextState = get();
+        const stats = computeStats(nextState);
+        const reason = 'Time expired — Innocents survived Floor 24.';
         set({
           roundTimeLeft: 0,
           phase: 'round_over',
           phaseTimer: 3.0,
           roundWinner: 'innocents',
-          roundReason: 'Time expired — Innocents survived Floor 24.',
-          roundStats: computeStats(nextState),
+          roundReason: reason,
+          roundStats: stats,
           tracers,
           damageFlash,
           thrownKnives: survivingKnives,
         });
+        if (isHost) callbacks?.onRoundOver?.('innocents', reason, stats);
         return;
       }
 
@@ -1281,13 +1388,15 @@ export const useGameStore = create<GameStore>((set, get) => ({
     }
   },
 
-  updateBots: (dt) => {
+  updateBots: (dt, callbacks) => {
     const s = get();
     if (s.phase !== 'playing' && s.phase !== 'disco_lobby') return;
     if (s.onlineConnected && s.hostId !== s.playerId) return;
 
     let changed = false;
     const ops = s.operatives.map((op) => ({ ...op }));
+    const pendingShots: Array<{ from: [number, number, number]; to: [number, number, number] }> = [];
+    const pendingKills: Array<{ targetId: string; killerName: string; method: 'knife' | 'gun' }> = [];
 
     for (const bot of ops) {
       if (!bot.isBot || !bot.alive) continue;
@@ -1336,10 +1445,8 @@ export const useGameStore = create<GameStore>((set, get) => ({
               bot.swingAnim = 1.0;
               bot.attackCooldown = 6.5;
               soundEngine.playKnifeSlash();
-              if (victimId === '__LOCAL__') {
-                get().eliminateLocalPlayer(bot.name);
-              } else if (victimId) {
-                get().eliminateTarget(victimId, bot.name, 'knife');
+              if (victimId) {
+                pendingKills.push({ targetId: victimId, killerName: bot.name, method: 'knife' });
               }
             }
           }
@@ -1368,12 +1475,14 @@ export const useGameStore = create<GameStore>((set, get) => ({
               bot.yaw = Math.atan2(mPos[0] - bot.position[0], mPos[2] - bot.position[2]);
               bot.attackCooldown = 4.2;
               soundEngine.playGunshot();
-              get().addTracer([bot.position[0], 1.45, bot.position[2]], [mPos[0], 1.35, mPos[2]]);
+              const fromPt: [number, number, number] = [bot.position[0], 1.45, bot.position[2]];
+              const toPt: [number, number, number] = [mPos[0], 1.35, mPos[2]];
+              pendingShots.push({ from: fromPt, to: toPt });
               if (Math.random() < 0.48) {
                 if (mIsLocal) {
-                  get().eliminateLocalPlayer(`${bot.name} (Sheriff)`);
+                  pendingKills.push({ targetId: '__LOCAL__', killerName: `${bot.name} (Sheriff)`, method: 'gun' });
                 } else if (murdererOp) {
-                  get().eliminateTarget(murdererOp.id, `${bot.name} (Sheriff)`, 'gun');
+                  pendingKills.push({ targetId: murdererOp.id, killerName: `${bot.name} (Sheriff)`, method: 'gun' });
                 }
               }
             }
@@ -1407,7 +1516,29 @@ export const useGameStore = create<GameStore>((set, get) => ({
       }
     }
 
+    // 1. Commit updated bot movement positions FIRST (NEVER overwrites kills below!)
     if (changed) set({ operatives: ops });
+
+    // 2. Broadcast bot shots so ALL human players hear & see Bot Sheriff gunfire!
+    for (const sh of pendingShots) {
+      get().addTracer(sh.from, sh.to);
+      callbacks?.onBotShot?.(sh.from, sh.to);
+    }
+
+    // 3. Apply & broadcast bot kills AFTER movement commit (0 resurrected corpses, 100% synced across clients!)
+    for (const kill of pendingKills) {
+      if (get().phase !== 'playing') break;
+      if (kill.targetId === '__LOCAL__') {
+        const myId = get().playerId;
+        get().eliminateLocalPlayer(kill.killerName, callbacks?.onRoundOver);
+        callbacks?.onBotElimination?.(myId, kill.killerName, kill.method);
+      } else {
+        get().eliminateTarget(kill.targetId, kill.killerName, kill.method, {
+          onRoundOver: callbacks?.onRoundOver,
+        });
+        callbacks?.onBotElimination?.(kill.targetId, kill.killerName, kill.method);
+      }
+    }
   },
 }));
 

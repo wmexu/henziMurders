@@ -1,6 +1,6 @@
 import { createClient, RealtimeChannel, SupabaseClient } from '@supabase/supabase-js';
 import { LobbyMember, SyncedRoundPayload, useGameStore } from './store';
-import { ACCESSORY_CYCLE, Operative, ServerConfig } from './types';
+import { ACCESSORY_CYCLE, Operative, Role, RoundStatRow, ServerConfig } from './types';
 import { soundEngine } from './sound';
 
 /**
@@ -297,13 +297,14 @@ export function connectRoom(serverCfg: ServerConfig) {
     });
   });
 
-  // 3. Host bot snapshot broadcast (10Hz — includes authoritative bot name, skin index & tie color!)
+  // 3. Host bot snapshot broadcast (10Hz — includes authoritative bot name, role, skin index & tie color!)
   channel.on('broadcast', { event: 'bots' }, ({ payload }) => {
     const st = useGameStore.getState();
     if (!payload?.b || st.hostId === st.playerId) return;
     for (const b of payload.b as Array<{
       i: string;
       n?: string;
+      r?: Role;
       k?: number;
       t?: string;
       p: [number, number, number];
@@ -319,6 +320,7 @@ export function connectRoom(serverCfg: ServerConfig) {
       st.upsertRemoteOperative({
         id: b.i,
         name: b.n,
+        role: b.r,
         accessory: acc,
         suitAccent: b.t,
         position: b.p,
@@ -331,7 +333,7 @@ export function connectRoom(serverCfg: ServerConfig) {
     }
   });
 
-  // 4. Synchronized MM2 Phase Transitions (Disco -> Blackout -> Round Start)
+  // 4. Synchronized MM2 Phase Transitions (Disco -> Blackout -> Round Start -> Round Over)
   channel.on('broadcast', { event: 'disco_start' }, ({ payload }) => {
     const bots = Array.isArray(payload?.bots) ? (payload.bots as Operative[]) : undefined;
     useGameStore.getState().startDiscoLobby(bots);
@@ -344,6 +346,30 @@ export function connectRoom(serverCfg: ServerConfig) {
   channel.on('broadcast', { event: 'round_start' }, ({ payload }) => {
     if (!payload) return;
     useGameStore.getState().applySyncedRoundStart(payload as SyncedRoundPayload);
+  });
+
+  channel.on('broadcast', { event: 'round_over' }, ({ payload }) => {
+    if (!payload) return;
+    useGameStore
+      .getState()
+      .applySyncedRoundOver(
+        payload.winner === 'murderer' ? 'murderer' : 'innocents',
+        typeof payload.reason === 'string' ? payload.reason : 'Round complete.',
+        Array.isArray(payload.stats) ? (payload.stats as RoundStatRow[]) : []
+      );
+  });
+
+  // Anti-stuck phase failsafe heartbeat: if a Guest ever missed disco_start after round_over, auto-recover immediately!
+  channel.on('broadcast', { event: 'phase_sync' }, ({ payload }) => {
+    const st = useGameStore.getState();
+    if (!payload || st.hostId === st.playerId) return;
+    if (st.phase === 'round_over' && st.phaseTimer <= 0.1) {
+      if (payload.ph === 'disco_lobby') {
+        st.startDiscoLobby(Array.isArray(payload.bots) ? (payload.bots as Operative[]) : undefined);
+      } else if (payload.ph === 'blackout') {
+        st.triggerBlackout();
+      }
+    }
   });
 
   // 5. Real-time Combat & World Events
@@ -373,9 +399,11 @@ export function connectRoom(serverCfg: ServerConfig) {
     if (!payload) return;
     const s = useGameStore.getState();
     if (payload.targetId === s.playerId) {
-      s.eliminateLocalPlayer(payload.killerName);
+      s.eliminateLocalPlayer(payload.killerName, broadcastRoundOver);
     } else {
-      s.eliminateTarget(payload.targetId, payload.killerName, payload.method || 'gun');
+      s.eliminateTarget(payload.targetId, payload.killerName, payload.method || 'gun', {
+        onRoundOver: broadcastRoundOver,
+      });
     }
   });
 
@@ -487,7 +515,17 @@ export function connectRoom(serverCfg: ServerConfig) {
         }
 
         botTick++;
-        // Host periodically broadcasts authoritative roster slots every 3s so late joiners sync skins instantly!
+        // Host periodically broadcasts authoritative roster slots + anti-stuck phase sync!
+        if (botTick % 40 === 0 && cur.onlineCount > 1 && cur.hostId === cur.playerId) {
+          channel.send({
+            type: 'broadcast',
+            event: 'phase_sync',
+            payload: {
+              ph: cur.phase,
+              bots: cur.phase === 'disco_lobby' ? cur.operatives.filter((o) => o.isBot) : undefined,
+            },
+          });
+        }
         if (botTick % 60 === 0 && cur.onlineCount > 1 && cur.hostId === cur.playerId) {
           channel.send({
             type: 'broadcast',
@@ -505,6 +543,7 @@ export function connectRoom(serverCfg: ServerConfig) {
                 b: bots.map((b) => ({
                   i: b.id,
                   n: b.name,
+                  r: b.role,
                   k: Math.max(0, ACCESSORY_CYCLE.indexOf(b.accessory ?? 'none')),
                   t: b.suitAccent,
                   p: [q2(b.position[0]), q2(b.position[1]), q2(b.position[2])],
@@ -535,6 +574,10 @@ export function broadcastBlackoutStart() {
 
 export function broadcastRoundStart(payload: SyncedRoundPayload) {
   activeChannel?.send({ type: 'broadcast', event: 'round_start', payload });
+}
+
+export function broadcastRoundOver(winner: 'innocents' | 'murderer', reason: string, stats: RoundStatRow[]) {
+  activeChannel?.send({ type: 'broadcast', event: 'round_over', payload: { winner, reason, stats } });
 }
 
 export function broadcastShot(from: [number, number, number], to: [number, number, number]) {

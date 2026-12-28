@@ -11,6 +11,7 @@ import {
   broadcastFireAlarm,
   broadcastGunPickup,
   broadcastKnifeThrow,
+  broadcastRoundOver,
   broadcastShot,
 } from '../game/supabaseMultiplayer';
 import { FIRE_ALARM_POS, FIRE_EXTINGUISHER_STATIONS, getRoomNameAt } from '../game/mapData';
@@ -254,7 +255,9 @@ export function PlayerController() {
         }
       }
       if (bestId) {
-        st.eliminateTarget(bestId, st.playerName, 'knife');
+        st.eliminateTarget(bestId, st.playerName, 'knife', {
+          onRoundOver: broadcastRoundOver,
+        });
         broadcastElimination(bestId, st.playerName, 'knife');
       }
     } else if (st.playerRole === 'sheriff') {
@@ -294,7 +297,10 @@ export function PlayerController() {
       broadcastShot(startTracer, endTracer);
 
       if (hitOpId) {
-        st.eliminateTarget(hitOpId, st.playerName, 'gun');
+        st.eliminateTarget(hitOpId, st.playerName, 'gun', {
+          onSelfEliminated: (selfId, reason) => broadcastElimination(selfId, reason, 'gun'),
+          onRoundOver: broadcastRoundOver,
+        });
         broadcastElimination(hitOpId, st.playerName, 'gun');
       }
     }
