@@ -7,6 +7,7 @@ import { useGameStore } from '../../game/store';
 import { worldRefs } from '../../game/worldRefs';
 import { soundEngine } from '../../game/sound';
 import {
+  checkHelicopterBuildingCollision,
   getDistrictName,
   HENZIA_MISSIONS,
   HERO_CAR_SPAWN,
@@ -36,7 +37,7 @@ const FERRARI_GEAR_MAX_KMH = [0, 64, 102, 145, 192, 242, 294, 352];
 import { henziaAudio } from '../../game/henziaAudio';
 import { chatFocusBridge } from '../../game/chatStore';
 import { syncHelicopterOccupants } from '../../game/henziaMultiplayer';
-import { HenziaSupercar, SupercarHandle } from './HenziaSupercar';
+import { CAR_MODEL_SPECS, HenziaSupercar, SupercarHandle } from './HenziaSupercar';
 import { AnimState, OperativeAvatar } from '../OperativeAvatar';
 import { Operative } from '../../game/types';
 
@@ -125,7 +126,7 @@ export function VehicleController() {
   const [transScale, setTransScale] = useState(1.0);
   const transRef = useRef<{
     kind: 'none' | 'entering' | 'exiting';
-    targetKind: 'own_car' | 'friend_car' | 'heli';
+    targetKind: 'own_car' | 'parked_car' | 'friend_car' | 'heli';
     targetId: string | null;
     targetSeatIdx: number;
     t: number;
@@ -208,6 +209,7 @@ export function VehicleController() {
   const prevDistCheckRef = useRef(0);
   const activeGearRef = useRef(1);
   const shiftBlipRef = useRef(0);
+  const lastCrashSfxAt = useRef(0);
 
   const tmpNormal = useMemo(() => new THREE.Vector3(), []);
   const tmpQuat = useMemo(() => new THREE.Quaternion(), []);
@@ -260,9 +262,9 @@ export function VehicleController() {
     henziaAudio.unlock();
     st.setPlayerCrouching(false);
 
-    // Helper: compute live world door & seat anchors for ANY vehicle (own Ferrari, friend Ferrari, or any Helicopter seat!)
+    // Helper: compute live world door & seat anchors for ANY vehicle (own Ferrari, parked AMG/Lambo/Porsche, friend Ferrari, or any Helicopter seat!)
     const computeLiveAnchors = (
-      tKind: 'own_car' | 'friend_car' | 'heli',
+      tKind: 'own_car' | 'parked_car' | 'friend_car' | 'heli',
       tId: string | null,
       seatIdx: number,
       outSeat: THREE.Vector3,
@@ -276,6 +278,23 @@ export function VehicleController() {
         const fz = -Math.cos(yw);
         outSeat.set(henziaRefs.carPos.x + lx * 0.346 - fx * 0.025, henziaRefs.carPos.y, henziaRefs.carPos.z + lz * 0.346 - fz * 0.025);
         const sd = resolveWorldCollisions(henziaRefs.carPos.x + lx * 1.58 - fx * 0.14, henziaRefs.carPos.z + lz * 1.58 - fz * 0.14, 0.52);
+        outDoor.set(sd.x, Math.max(0.05, sampleVisualSurface(sd.x, sd.z).y), sd.z);
+        return { vehicleYaw: yw, seatedClip: 'Drive', seatScale: 0.88 };
+      }
+      if (tKind === 'parked_car') {
+        const pc = tId ? henziaRefs.parkedCars.find((item) => item.id === tId) : null;
+        const spec = CAR_MODEL_SPECS[pc?.modelKey ?? 'g63'];
+        const px = pc ? pc.x : henziaRefs.focusPos.x;
+        const py = pc ? pc.y : henziaRefs.focusPos.y;
+        const pz = pc ? pc.z : henziaRefs.focusPos.z;
+        const yw = pc ? pc.yaw : henziaRefs.focusYaw;
+        const rx = Math.cos(yw);
+        const rz = -Math.sin(yw);
+        const fx = -Math.sin(yw);
+        const fz = -Math.cos(yw);
+        const [sx, sy, sz] = spec.seatDriver;
+        outSeat.set(px + rx * sx - fx * sz, py + sy, pz + rz * sx - fz * sz);
+        const sd = resolveWorldCollisions(px - rx * spec.doorOffsetX - fx * 0.14, pz - rz * spec.doorOffsetX - fz * 0.14, 0.52);
         outDoor.set(sd.x, Math.max(0.05, sampleVisualSurface(sd.x, sd.z).y), sd.z);
         return { vehicleYaw: yw, seatedClip: 'Drive', seatScale: 0.88 };
       }
@@ -317,13 +336,15 @@ export function VehicleController() {
       return { vehicleYaw: yw, seatedClip: seatIdx === 0 ? 'HeliPilot' : 'PassengerSeat', seatScale: 0.84 };
     };
 
-    // A. EXIT FROM OWN FERRARI (Driver) -> full hinged left door exit animation!
+    // A. EXIT FROM CURRENT CAR (Own Ferrari OR Parked AMG G63 / Aventador / Porsche 918) -> full hinged left door exit animation!
     if (hz.mode === 'driving') {
       const tr = transRef.current;
-      const info = computeLiveAnchors('own_car', null, 0, tr.seatPos, tr.doorPos);
+      const isParked = Boolean(hz.activeRideTargetId);
+      const tKind: 'own_car' | 'parked_car' = isParked ? 'parked_car' : 'own_car';
+      const info = computeLiveAnchors(tKind, hz.activeRideTargetId, 0, tr.seatPos, tr.doorPos);
       tr.kind = 'exiting';
-      tr.targetKind = 'own_car';
-      tr.targetId = null;
+      tr.targetKind = tKind;
+      tr.targetId = hz.activeRideTargetId;
       tr.targetSeatIdx = 0;
       tr.t = 0;
       tr.startPos.copy(tr.seatPos);
@@ -421,6 +442,7 @@ export function VehicleController() {
 
     type Candidate =
       | { kind: 'own_car'; dist: number }
+      | { kind: 'parked_car'; dist: number; carId: string }
       | { kind: 'friend_car'; dist: number; friendId: string }
       | { kind: 'heli'; dist: number; heliId: string; seatIdx: number };
 
@@ -429,6 +451,15 @@ export function VehicleController() {
     const dOwn = Math.hypot(fx - henziaRefs.carPos.x, fz - henziaRefs.carPos.z);
     if (dOwn <= 4.3) {
       best = { kind: 'own_car', dist: dOwn };
+    }
+
+    // Check 3 Brand-New Parked Roadside Cars (Mercedes-AMG G63, Lamborghini Aventador, Porsche 918 Spyder!)
+    for (let i = 0; i < henziaRefs.parkedCars.length; i++) {
+      const pc = henziaRefs.parkedCars[i];
+      const dParked = Math.hypot(fx - pc.x, fz - pc.z);
+      if (dParked <= 4.6 && (!best || dParked < best.dist)) {
+        best = { kind: 'parked_car', dist: dParked, carId: pc.id };
+      }
     }
 
     for (const rv of henziaRefs.remoteVehicles.values()) {
@@ -447,6 +478,7 @@ export function VehicleController() {
     syncHelicopterOccupants();
     for (let i = 0; i < henziaRefs.helicopters.length; i++) {
       const h = henziaRefs.helicopters[i];
+      if (h.destroyed) continue;
       const dHeli = Math.hypot(fx - h.x, fy - h.y, fz - h.z);
       if (dHeli <= 6.4 && (!best || dHeli < best.dist)) {
         const freeSeat = !h.pilotId ? 0 : !h.seat1Id ? 1 : !h.seat2Id ? 2 : -1;
@@ -459,7 +491,14 @@ export function VehicleController() {
     if (!best) return; // Far from any vehicle -> F does NOTHING!
 
     const tKind = best.kind;
-    const tId = best.kind === 'friend_car' ? best.friendId : best.kind === 'heli' ? best.heliId : null;
+    const tId =
+      best.kind === 'parked_car'
+        ? best.carId
+        : best.kind === 'friend_car'
+        ? best.friendId
+        : best.kind === 'heli'
+        ? best.heliId
+        : null;
     const tSeat = best.kind === 'friend_car' ? 1 : best.kind === 'heli' ? best.seatIdx : 0;
 
     const tr = transRef.current;
@@ -1017,6 +1056,30 @@ export function VehicleController() {
           },
         };
       }
+      if (tr.targetKind === 'parked_car') {
+        const pc = tr.targetId ? henziaRefs.parkedCars.find((item) => item.id === tr.targetId) : null;
+        const spec = CAR_MODEL_SPECS[pc?.modelKey ?? 'g63'];
+        const px = pc ? pc.x : henziaRefs.focusPos.x;
+        const py = pc ? pc.y : henziaRefs.focusPos.y;
+        const pz = pc ? pc.z : henziaRefs.focusPos.z;
+        const yw = pc ? pc.yaw : henziaRefs.focusYaw;
+        const rx = Math.cos(yw);
+        const rz = -Math.sin(yw);
+        const fx = -Math.sin(yw);
+        const fz = -Math.cos(yw);
+        const [sx, sy, sz] = spec.seatDriver;
+        tr.seatPos.set(px + rx * sx - fx * sz, py + sy, pz + rz * sx - fz * sz);
+        const so = resolveWorldCollisions(px - rx * spec.doorOffsetX - fx * 0.14, pz - rz * spec.doorOffsetX - fz * 0.14, 0.52);
+        tr.doorPos.set(so.x, Math.max(0.05, sampleVisualSurface(so.x, so.z).y), so.z);
+        return {
+          vehYaw: yw,
+          seatedClip: 'Drive',
+          targetScale: 0.88,
+          applyDoor: (v) => {
+            if (pc) pc.doorOpen = v;
+          },
+        };
+      }
       if (tr.targetKind === 'friend_car') {
         const rv = tr.targetId ? henziaRefs.remoteVehicles.get(tr.targetId) : null;
         const cx = rv ? rv.carX : henziaRefs.focusPos.x;
@@ -1089,7 +1152,7 @@ export function VehicleController() {
       if (!tr.closeSfxPlayed && tr.t >= 1.12) {
         tr.closeSfxPlayed = true;
         henziaAudio.playDoorClose();
-        if (tr.targetKind === 'own_car') henziaAudio.playIgnitionBark();
+        if (tr.targetKind === 'own_car' || tr.targetKind === 'parked_car') henziaAudio.playIgnitionBark();
       }
 
       if (tr.t < 0.38) {
@@ -1128,6 +1191,8 @@ export function VehicleController() {
         // For friend Ferrari or helicopter, commit seat mode right as door starts closing so character sits cleanly inside vehicle hierarchy!
         if (tr.targetKind === 'friend_car' && hz.mode !== 'car_passenger') {
           hz.setMode('car_passenger', tr.targetId, 1);
+        } else if (tr.targetKind === 'parked_car' && hz.mode !== 'driving') {
+          hz.setMode('driving', tr.targetId, 0);
         } else if (tr.targetKind === 'heli' && hz.mode === 'on_foot') {
           hz.setMode(tr.targetSeatIdx === 0 ? 'heli_pilot' : 'heli_passenger', tr.targetId, tr.targetSeatIdx);
           syncHelicopterOccupants();
@@ -1145,9 +1210,20 @@ export function VehicleController() {
         setTransClip(null);
         setTransScale(1.0);
         if (doneKind === 'own_car') {
+          henziaRefs.activeCarId = 'own';
+          henziaRefs.activeCarModelKey = 'ferrari';
           camYawRef.current = henziaRefs.carYaw;
           camPitchRef.current = -0.14;
           hz.setMode('driving', null, 0);
+        } else if (doneKind === 'parked_car' && doneId) {
+          const pc = henziaRefs.parkedCars.find((c) => c.id === doneId);
+          henziaRefs.activeCarId = doneId;
+          henziaRefs.activeCarModelKey = pc?.modelKey ?? 'g63';
+          henziaRefs.speedMs = pc?.speedMs ?? 0;
+          henziaRefs.carVel.set(pc?.vx ?? 0, 0, pc?.vz ?? 0);
+          camYawRef.current = pc?.yaw ?? info.vehYaw;
+          camPitchRef.current = -0.14;
+          hz.setMode('driving', doneId, 0);
         } else if (doneKind === 'friend_car') {
           camYawRef.current = info.vehYaw;
           camPitchRef.current = -0.14;
@@ -1245,7 +1321,22 @@ export function VehicleController() {
         if (hh.doorOpenL > 0.001) hh.doorOpenL = Math.max(0, hh.doorOpenL - dt * 2.5);
         if (hh.doorOpenR > 0.001) hh.doorOpenR = Math.max(0, hh.doorOpenR - dt * 2.5);
       }
+      for (let i = 0; i < henziaRefs.parkedCars.length; i++) {
+        const pc = henziaRefs.parkedCars[i];
+        if (pc.doorOpen > 0.001) pc.doorOpen = Math.max(0, pc.doorOpen - dt * 4);
+      }
     }
+
+    // Active Driven Car Target (either Personal Ferrari OR one of the 3 New Parked Cars: G63 / Aventador / Porsche 918!)
+    const activeParked =
+      hz.mode === 'driving' && hz.activeRideTargetId
+        ? henziaRefs.parkedCars.find((c) => c.id === hz.activeRideTargetId) || null
+        : null;
+    const activeWheelRadius = activeParked ? CAR_MODEL_SPECS[activeParked.modelKey].wheelRadius : WHEEL_RADIUS;
+    const drivePosX = activeParked ? activeParked.x : henziaRefs.carPos.x;
+    const drivePosY = activeParked ? activeParked.y : henziaRefs.carPos.y;
+    const drivePosZ = activeParked ? activeParked.z : henziaRefs.carPos.z;
+    let driveYaw = activeParked ? activeParked.yaw : henziaRefs.carYaw;
 
     // 1. Snappy, Fast Front-Wheel Steering Rack (responsive lock-to-lock, zero sluggish lag!)
     const maxSteerVisual = 0.56 * (1.0 - Math.min(0.56, absSpeed / 105));
@@ -1294,10 +1385,12 @@ export function VehicleController() {
     const reverseSign = speed >= -0.05 ? 1 : -1;
     const driftTurnBoost = handbrake && absSpeed > 9 ? 1.55 : 1.0;
     const yawDelta = henziaRefs.steerAngle * 2.75 * moveFactor * reverseSign * driftTurnBoost * dt;
-    henziaRefs.carYaw += yawDelta;
+    driveYaw += yawDelta;
+    if (activeParked) activeParked.yaw = driveYaw;
+    else henziaRefs.carYaw = driveYaw;
 
-    const fwdX = -Math.sin(henziaRefs.carYaw);
-    const fwdZ = -Math.cos(henziaRefs.carYaw);
+    const fwdX = -Math.sin(driveYaw);
+    const fwdZ = -Math.cos(driveYaw);
     const targetVx = fwdX * speed;
     const targetVz = fwdZ * speed;
     const lateralGrip = handbrake ? 2.4 : groundHere.surface === 'sand' ? 5.2 : 9.8;
@@ -1309,27 +1402,156 @@ export function VehicleController() {
     henziaRefs.drifting = driftIntensity > 0.15;
     henziaRefs.driftIntensity = driftIntensity;
 
-    const col = resolveWorldCollisions(henziaRefs.carPos.x + henziaRefs.carVel.x * dt, henziaRefs.carPos.z + henziaRefs.carVel.z * dt, 2.05);
-    henziaRefs.carPos.x = col.x;
-    henziaRefs.carPos.z = col.z;
+    const col = resolveWorldCollisions(drivePosX + henziaRefs.carVel.x * dt, drivePosZ + henziaRefs.carVel.z * dt, 2.05);
+    let nextCarX = col.x;
+    let nextCarZ = col.z;
     if (col.hit) {
       const vn = henziaRefs.carVel.x * col.nx + henziaRefs.carVel.z * col.nz;
       if (vn < 0) {
         henziaRefs.carVel.x -= 1.35 * vn * col.nx;
         henziaRefs.carVel.z -= 1.35 * vn * col.nz;
         speed *= 0.58;
+        if (Math.abs(vn) > 5.5 && performance.now() - lastCrashSfxAt.current > 240) {
+          lastCrashSfxAt.current = performance.now();
+          const intensity = Math.min(1, Math.abs(vn) / 28);
+          henziaAudio.playCarCrash(intensity);
+          henziaRefs.spawnCrashSparks(nextCarX - col.nx * 1.6, drivePosY + 0.65, nextCarZ - col.nz * 1.6, intensity);
+          pitchVelRef.current -= 1.15 * intensity;
+        }
       }
     }
 
     // ------------------------------------------------------------------------
-    // 2B. EXACT 4-WHEEL BRIDGE / HIGHWAY / TERRAIN CONTACT SOLVER
-    //     Samples all 4 exact ferrari.glb tire coordinates (FL, FR, RL, RR) + center
-    //     so NO wheel EVER sinks below the arched Bay Bridge deck even at 345 km/h!
+    // 2A-CRASH. REAL CAR-TO-NPC, CAR-TO-FRIEND & CAR-TO-PARKED-CAR CRASH PHYSICS!
+    //           Real momentum transfer, NPC spin/knockback, sparks, chassis shock & crash SFX!
     // ------------------------------------------------------------------------
-    const rightX = Math.cos(henziaRefs.carYaw);
-    const rightZ = -Math.sin(henziaRefs.carYaw);
-    const cx = henziaRefs.carPos.x;
-    const cz = henziaRefs.carPos.z;
+    if (hz.mode === 'driving') {
+      const nowMs = performance.now();
+      const applyCarCrashFeedback = (ox: number, oz: number, nx: number, nz: number, relImpact: number) => {
+        const intensity = Math.min(1, Math.max(0.22, relImpact / 26));
+        henziaRefs.carVel.x += nx * Math.min(14, relImpact * 0.45);
+        henziaRefs.carVel.z += nz * Math.min(14, relImpact * 0.45);
+        speed *= Math.max(0.35, 1 - intensity * 0.52);
+        pitchVelRef.current -= 1.5 * intensity;
+        if (nowMs - lastCrashSfxAt.current > 180) {
+          lastCrashSfxAt.current = nowMs;
+          henziaAudio.playCarCrash(intensity);
+          henziaRefs.spawnCrashSparks((nextCarX + ox) * 0.5, drivePosY + 0.68, (nextCarZ + oz) * 0.5, intensity);
+        }
+      };
+
+      // 1) Collisions against ALL 16 Live NPC Traffic Cars (physical knockback + spin!)
+      for (let i = 0; i < henziaRefs.npcCars.length; i++) {
+        const npc = henziaRefs.npcCars[i];
+        const dx = nextCarX - npc.x;
+        const dz = nextCarZ - npc.z;
+        const dist = Math.hypot(dx, dz);
+        const minSep = 3.65;
+        if (dist > 0.001 && dist < minSep) {
+          const nx = dx / dist;
+          const nz = dz / dist;
+          const overlap = minSep - dist;
+          nextCarX += nx * overlap * 0.45;
+          nextCarZ += nz * overlap * 0.45;
+          npc.x -= nx * overlap * 0.65;
+          npc.z -= nz * overlap * 0.65;
+
+          const npcVx = -Math.sin(npc.yaw) * npc.speed + npc.kx;
+          const npcVz = -Math.cos(npc.yaw) * npc.speed + npc.kz;
+          const relVn = (henziaRefs.carVel.x - npcVx) * (-nx) + (henziaRefs.carVel.z - npcVz) * (-nz);
+          if (relVn > 1.8) {
+            const impulse = Math.min(28, relVn * 1.15 + 3.5);
+            npc.kx = -nx * impulse;
+            npc.kz = -nz * impulse;
+            const sideTorque = (fwdX * nz - fwdZ * nx) * Math.min(4.8, relVn * 0.24);
+            npc.spinVel = sideTorque;
+            npc.stunTimer = Math.min(3.2, 1.1 + relVn * 0.08);
+            npc.pitchShock = -0.14;
+            applyCarCrashFeedback(npc.x, npc.z, nx, nz, relVn);
+          }
+        }
+      }
+
+      // 2) Collisions against ALL Online Friends' Cars!
+      for (const rv of henziaRefs.remoteVehicles.values()) {
+        const dx = nextCarX - rv.carX;
+        const dz = nextCarZ - rv.carZ;
+        const dist = Math.hypot(dx, dz);
+        const minSep = 3.65;
+        if (dist > 0.001 && dist < minSep) {
+          const nx = dx / dist;
+          const nz = dz / dist;
+          const overlap = minSep - dist;
+          nextCarX += nx * overlap * 0.92;
+          nextCarZ += nz * overlap * 0.92;
+          const relVn = -(henziaRefs.carVel.x * nx + henziaRefs.carVel.z * nz);
+          if (relVn > 1.8) {
+            applyCarCrashFeedback(rv.carX, rv.carZ, nx, nz, relVn);
+          }
+        }
+      }
+
+      // 3) Collisions against Other Parked Roadside Cars (and personal Ferrari if driving a parked car!)
+      for (let i = 0; i < henziaRefs.parkedCars.length; i++) {
+        const pc = henziaRefs.parkedCars[i];
+        if (activeParked && pc.id === activeParked.id) continue;
+        const dx = nextCarX - pc.x;
+        const dz = nextCarZ - pc.z;
+        const dist = Math.hypot(dx, dz);
+        const minSep = 3.65;
+        if (dist > 0.001 && dist < minSep) {
+          const nx = dx / dist;
+          const nz = dz / dist;
+          const overlap = minSep - dist;
+          nextCarX += nx * overlap * 0.6;
+          nextCarZ += nz * overlap * 0.6;
+          pc.x -= nx * overlap * 0.45;
+          pc.z -= nz * overlap * 0.45;
+          const relVn = -(henziaRefs.carVel.x * nx + henziaRefs.carVel.z * nz);
+          if (relVn > 1.8) {
+            pc.vx = -nx * Math.min(12, relVn * 0.55);
+            pc.vz = -nz * Math.min(12, relVn * 0.55);
+            pc.pitch = -0.10;
+            applyCarCrashFeedback(pc.x, pc.z, nx, nz, relVn);
+          }
+        }
+      }
+      if (activeParked) {
+        const dx = nextCarX - henziaRefs.carPos.x;
+        const dz = nextCarZ - henziaRefs.carPos.z;
+        const dist = Math.hypot(dx, dz);
+        const minSep = 3.65;
+        if (dist > 0.001 && dist < minSep) {
+          const nx = dx / dist;
+          const nz = dz / dist;
+          const overlap = minSep - dist;
+          nextCarX += nx * overlap * 0.7;
+          nextCarZ += nz * overlap * 0.7;
+          const relVn = -(henziaRefs.carVel.x * nx + henziaRefs.carVel.z * nz);
+          if (relVn > 1.8) {
+            applyCarCrashFeedback(henziaRefs.carPos.x, henziaRefs.carPos.z, nx, nz, relVn);
+          }
+        }
+      }
+    }
+
+    if (activeParked) {
+      activeParked.x = nextCarX;
+      activeParked.z = nextCarZ;
+      activeParked.vx = henziaRefs.carVel.x;
+      activeParked.vz = henziaRefs.carVel.z;
+    } else {
+      henziaRefs.carPos.x = nextCarX;
+      henziaRefs.carPos.z = nextCarZ;
+    }
+
+    // ------------------------------------------------------------------------
+    // 2B. EXACT 4-WHEEL BRIDGE / HIGHWAY / TERRAIN CONTACT SOLVER
+    // ------------------------------------------------------------------------
+    const rightX = Math.cos(driveYaw);
+    const rightZ = -Math.sin(driveYaw);
+    const cx = nextCarX;
+    const cz = nextCarZ;
 
     const gCenter = sampleVisualSurface(cx, cz);
     const gFL = sampleVisualSurface(cx + fwdX * 1.155 - rightX * 0.83, cz + fwdZ * 1.155 - rightZ * 0.83);
@@ -1373,10 +1595,10 @@ export function VehicleController() {
     }
 
     tmpAlign.setFromUnitVectors(upVec, smoothNormalRef.current);
-    tmpQuat.setFromAxisAngle(upVec, henziaRefs.carYaw);
+    tmpQuat.setFromAxisAngle(upVec, driveYaw);
     tmpCarQuat.copy(tmpAlign).multiply(tmpQuat);
 
-    // Compute exact minimum carPos.y so ALL 4 rotated tires sit >= their exact bridge/road surface (0.00m penetration!)
+    // Compute exact minimum Y so ALL 4 rotated tires sit >= their exact bridge/road surface (0.00m penetration!)
     let requiredY = gCenter.y;
     const wheelContacts: Array<[number, number, number]> = [
       [-0.83, -1.155, gFL.y],
@@ -1391,15 +1613,19 @@ export function VehicleController() {
       if (neededCenterY > requiredY) requiredY = neededCenterY;
     }
 
-    if (anyBridge || gCenter.surface === 'highway') {
-      // ZERO downward lag on bridge arch or rolling expressway! Tires stay 100% glued ON TOP of asphalt!
-      henziaRefs.carPos.y = requiredY;
-    } else {
-      const lerpedY = THREE.MathUtils.lerp(henziaRefs.carPos.y, requiredY, Math.min(1, dt * 16));
-      henziaRefs.carPos.y = Math.max(requiredY - 0.005, lerpedY);
-    }
+    const nextCarY =
+      anyBridge || gCenter.surface === 'highway'
+        ? requiredY
+        : Math.max(requiredY - 0.005, THREE.MathUtils.lerp(drivePosY, requiredY, Math.min(1, dt * 16)));
 
-    henziaRefs.wheelSpin -= (speed * dt) / WHEEL_RADIUS;
+    if (activeParked) {
+      activeParked.y = nextCarY;
+      activeParked.wheelSpin -= (speed * dt) / activeWheelRadius;
+      activeParked.speedMs = speed;
+    } else {
+      henziaRefs.carPos.y = nextCarY;
+      henziaRefs.wheelSpin -= (speed * dt) / activeWheelRadius;
+    }
     henziaRefs.speedMs = speed;
     henziaRefs.speedKmh = Math.abs(speed) * 3.6;
     henziaRefs.throttle = rawThrottle;
@@ -1463,7 +1689,19 @@ export function VehicleController() {
     henziaRefs.carPitch = smoothPitchRef.current;
     henziaRefs.carRoll = smoothRollRef.current;
 
-    if (carGroupRef.current) {
+    const liveLightsOn = headlightsOn && (hz.timeOfDay === 'night' || henziaRefs.liveAtmo.nightWeight > 0.35);
+
+    if (activeParked) {
+      // Feed 100% identical Ferrari telemetry straight into the driven AMG G63 / Aventador / Porsche 918!
+      activeParked.steerAngle = henziaRefs.steerAngle;
+      activeParked.steeringWheelRad = henziaRefs.steeringWheelRad;
+      activeParked.braking = braking;
+      activeParked.reversing = reversing;
+      activeParked.lightsOn = liveLightsOn;
+      activeParked.nitroActive = nitroActive;
+      activeParked.pitch = smoothPitchRef.current;
+      activeParked.roll = smoothRollRef.current;
+    } else if (carGroupRef.current) {
       carGroupRef.current.position.copy(henziaRefs.carPos);
       carGroupRef.current.quaternion.copy(tmpCarQuat);
     }
@@ -1478,17 +1716,17 @@ export function VehicleController() {
     henziaRefs.doorOpenR = myPassDoorR;
 
     supercarRef.current?.setTelemetry({
-      steerAngle: henziaRefs.steerAngle,
-      steeringWheelRad: henziaRefs.steeringWheelRad,
+      steerAngle: activeParked ? 0 : henziaRefs.steerAngle,
+      steeringWheelRad: activeParked ? 0 : henziaRefs.steeringWheelRad,
       doorOpen: henziaRefs.doorOpen,
       doorOpenR: myPassDoorR,
       wheelSpin: henziaRefs.wheelSpin,
-      braking,
-      reversing,
-      lightsOn: headlightsOn && (hz.timeOfDay === 'night' || henziaRefs.liveAtmo.nightWeight > 0.35),
-      nitroActive,
-      pitch: smoothPitchRef.current,
-      roll: smoothRollRef.current,
+      braking: activeParked ? false : braking,
+      reversing: activeParked ? false : reversing,
+      lightsOn: activeParked ? false : liveLightsOn,
+      nitroActive: activeParked ? false : nitroActive,
+      pitch: activeParked ? 0 : smoothPitchRef.current,
+      roll: activeParked ? 0 : smoothRollRef.current,
       suspensionY: 0,
     });
 
@@ -1579,13 +1817,46 @@ export function VehicleController() {
           h.vz *= Math.max(0, 1 - dt * 8);
         }
 
-        // Integrate position + clamp to 20km world & ceiling (420m) + soft landing gear ground contact!
+        // Integrate position + clamp to 20km world & ceiling (420m) + REAL 3D BUILDING COLLISION & EXPLOSION!
+        const prevHx = h.x;
+        const prevHy = h.y;
+        const prevHz = h.z;
         h.x = Math.max(-9600, Math.min(9600, h.x + h.vx * dt));
         h.z = Math.max(-9600, Math.min(9600, h.z + h.vz * dt));
         h.y = Math.min(420, h.y + h.vy * dt);
 
         const nextGround = Math.max(0.78, sampleWorldGround(h.x, h.z).y);
-        if (h.y <= nextGround) {
+        const bldHit = checkHelicopterBuildingCollision(h.x, h.y, h.z, 4.6);
+        const hardGroundSlam = h.y <= nextGround + 0.1 && (h.vy < -14.5 || Math.hypot(h.vx, h.vz) > 36);
+
+        if (bldHit.hit || hardGroundSlam) {
+          // DRAMATIC HELICOPTER BUILDING CRASH EXPLOSION! (NEVER flies through buildings!)
+          const expX = bldHit.hit ? prevHx : h.x;
+          const expY = bldHit.hit ? prevHy + 1.5 : nextGround + 1.5;
+          const expZ = bldHit.hit ? prevHz : h.z;
+          henziaAudio.playExplosion();
+          henziaRefs.spawnExplosion(expX, expY, expZ);
+          h.destroyed = true;
+          h.destroyedUntil = performance.now() * 0.001 + 12.0;
+          h.vx = 0;
+          h.vy = 0;
+          h.vz = 0;
+          h.rotorRpm = 0;
+          h.pitch = 0.28;
+          h.roll = -0.35;
+
+          // Safely place player on nearby street ground watching the burning wreckage!
+          const safeSpot = resolveWorldCollisions(expX + 14, expZ + 14, 1.2);
+          const safeY = Math.max(0.2, sampleVisualSurface(safeSpot.x, safeSpot.z).y);
+          henziaRefs.footPos.set(safeSpot.x, safeY, safeSpot.z);
+          henziaRefs.footYaw = Math.atan2(expX - safeSpot.x, expZ - safeSpot.z);
+          henziaRefs.footSpeed = 0;
+          footVelY.current = 0;
+          footGrounded.current = true;
+          syncLocalOp(safeSpot.x, safeY, safeSpot.z, henziaRefs.footYaw, 0, true, 0);
+          hz.setMode('on_foot', null, 0);
+          syncHelicopterOccupants();
+        } else if (h.y <= nextGround) {
           h.y = nextGround;
           if (h.vy < 0) h.vy = 0;
           h.pitch = THREE.MathUtils.lerp(h.pitch, 0, Math.min(1, dt * 10));
@@ -1728,8 +1999,13 @@ export function VehicleController() {
 
     // Update universal focus point (used by Terrain Streamer, Shadow Tracker, Ocean, Sky, Minimap, Multiplayer!)
     if (hz.mode === 'driving') {
-      henziaRefs.focusPos.copy(henziaRefs.carPos);
-      henziaRefs.focusYaw = henziaRefs.carYaw;
+      if (activeParked) {
+        henziaRefs.focusPos.set(activeParked.x, activeParked.y, activeParked.z);
+        henziaRefs.focusYaw = activeParked.yaw;
+      } else {
+        henziaRefs.focusPos.copy(henziaRefs.carPos);
+        henziaRefs.focusYaw = henziaRefs.carYaw;
+      }
     } else if (hz.mode === 'car_passenger') {
       const rv = hz.activeRideTargetId ? henziaRefs.remoteVehicles.get(hz.activeRideTargetId) : null;
       if (rv) {
@@ -1758,14 +2034,14 @@ export function VehicleController() {
     // 4. REAR-TIRE DRIFT SMOKE PARTICLES
     // ------------------------------------------------------------------------
     if (driftIntensity > 0.18 && hz.mode === 'driving') {
-      const rightX = Math.cos(henziaRefs.carYaw);
-      const rightZ = -Math.sin(henziaRefs.carYaw);
+      const rightX = Math.cos(driveYaw);
+      const rightZ = -Math.sin(driveYaw);
       for (const side of [-0.84, 0.84]) {
         const p = smokePool[smokeCursorRef.current % SMOKE_COUNT];
         smokeCursorRef.current++;
-        p.x = henziaRefs.carPos.x - fwdX * 1.48 + rightX * side + (Math.random() - 0.5) * 0.2;
-        p.y = henziaRefs.carPos.y + 0.22;
-        p.z = henziaRefs.carPos.z - fwdZ * 1.48 + rightZ * side + (Math.random() - 0.5) * 0.2;
+        p.x = nextCarX - fwdX * 1.48 + rightX * side + (Math.random() - 0.5) * 0.2;
+        p.y = nextCarY + 0.22;
+        p.z = nextCarZ - fwdZ * 1.48 + rightZ * side + (Math.random() - 0.5) * 0.2;
         p.vx = (Math.random() - 0.5) * 1.4;
         p.vy = 0.75 + Math.random() * 0.8;
         p.vz = (Math.random() - 0.5) * 1.4;
@@ -1963,9 +2239,10 @@ export function VehicleController() {
     }
   }
 
+  const activeRideTargetId = useHenziaStore((s) => s.activeRideTargetId);
   const showSeatedDriver =
     cameraMode === 'tps' &&
-    ((mode === 'driving' && vehicleTrans === 'none') ||
+    ((mode === 'driving' && !activeRideTargetId && vehicleTrans === 'none') ||
       (vehicleTrans !== 'none' && transSeated && transRef.current.targetKind === 'own_car'));
   const showWalkingAvatar =
     cameraMode === 'tps' &&

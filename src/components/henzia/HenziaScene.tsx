@@ -10,9 +10,13 @@ import { HenziaAtmosphere } from './HenziaAtmosphere';
 import { HenziaPostFX } from './HenziaPostFX';
 import { HenziaOcean } from './HenziaOcean';
 import { HenziaTerrainAndRoads } from './HenziaTerrainAndRoads';
+import { HenziaGrass } from './HenziaGrass';
 import { HenziaWorldStreamer } from './HenziaWorldStreamer';
 import { VehicleController } from './VehicleController';
+import { HenziaParkedCars } from './HenziaParkedCars';
 import { HenziaHelicopters } from './HenziaHelicopters';
+import { HenziaNpcTraffic } from './HenziaNpcTraffic';
+import { HenziaNpcPedestrians } from './HenziaNpcPedestrians';
 import { HenziaTrafficAndMP } from './HenziaTrafficAndMP';
 import { HenziaHUD } from './HenziaHUD';
 
@@ -118,9 +122,13 @@ export default function HenziaScene() {
           <HenziaAtmosphere onSunReady={handleSunReady} />
           <HenziaOcean />
           <HenziaTerrainAndRoads />
+          <HenziaGrass />
           <HenziaWorldStreamer />
           <VehicleController />
+          <HenziaParkedCars />
           <HenziaHelicopters />
+          <HenziaNpcTraffic />
+          <HenziaNpcPedestrians />
           <HenziaTrafficAndMP />
           <HenziaPostFX sunMesh={sunMesh} />
         </Suspense>

@@ -177,6 +177,29 @@ function HelicopterUnit({ index }: { index: number }) {
     const tilt = bodyTiltRef.current;
     if (!h || !g || !tilt) return;
 
+    // Destroyed helicopter explosion cooldown -> cleanly respawns upright back on its home helipad after 12s!
+    if (h.destroyed) {
+      g.visible = false;
+      if (performance.now() * 0.001 >= h.destroyedUntil) {
+        h.destroyed = false;
+        h.x = h.spawnX;
+        h.y = h.spawnY;
+        h.z = h.spawnZ;
+        h.yaw = h.spawnYaw;
+        h.pitch = 0;
+        h.roll = 0;
+        h.vx = 0;
+        h.vy = 0;
+        h.vz = 0;
+        h.rotorRpm = 0;
+        smoothPos.current.set(h.x, h.y, h.z);
+        smoothYaw.current = h.yaw;
+        g.visible = true;
+      }
+      return;
+    }
+    g.visible = true;
+
     const isLocalPilot =
       useHenziaStore.getState().mode === 'heli_pilot' &&
       useHenziaStore.getState().activeRideTargetId === h.id;
@@ -322,16 +345,143 @@ function HelicopterUnit({ index }: { index: number }) {
   );
 }
 
-/** All 4 World Helicopters + Concrete Aviation Helipads across Greater Henzia! */
+/** Dramatic 3D Helicopter Fireball + Shockwave Ring + Rising Smoke Plume + Embers Explosion VFX! */
+function HelicopterExplosionsFX() {
+  const fireballRef = useRef<THREE.InstancedMesh>(null);
+  const smokeRef = useRef<THREE.InstancedMesh>(null);
+  const ringRef = useRef<THREE.InstancedMesh>(null);
+  const flashLightRef = useRef<THREE.PointLight>(null);
+  const dummy = useMemo(() => new THREE.Object3D(), []);
+
+  useFrame(() => {
+    const now = performance.now() * 0.001;
+    while (henziaRefs.explosions.length > 0 && now - henziaRefs.explosions[0].startTime > 5.5) {
+      henziaRefs.explosions.shift();
+    }
+
+    let fbCount = 0;
+    let smCount = 0;
+    let rgCount = 0;
+    let maxFlash = 0;
+    let fx = 0;
+    let fy = 0;
+    let fz = 0;
+
+    for (let e = 0; e < henziaRefs.explosions.length; e++) {
+      const ev = henziaRefs.explosions[e];
+      const age = now - ev.startTime;
+      if (age < 0 || age > 5.5) continue;
+
+      // Intense flash light during first 0.7s
+      if (age < 0.75) {
+        const fl = (1 - age / 0.75) * (1 - age / 0.75) * 420;
+        if (fl > maxFlash) {
+          maxFlash = fl;
+          fx = ev.x;
+          fy = ev.y + 2;
+          fz = ev.z;
+        }
+      }
+
+      // Expanding fiery plasma spheres (0..1.9s)
+      if (age < 1.9 && fireballRef.current) {
+        const t = age / 1.9;
+        for (let k = 0; k < 6 && fbCount < 36; k++) {
+          const ang = (k / 6) * Math.PI * 2 + ev.id;
+          const spread = k === 0 ? 0 : (1.2 + t * 5.2);
+          const sc = Math.max(0.01, (k === 0 ? 5.6 : 3.4) * Math.sin(Math.min(1, t * 1.25) * Math.PI) * (1 - t * 0.45));
+          dummy.position.set(
+            ev.x + Math.cos(ang) * spread,
+            ev.y + t * 5.5 + (k % 2) * 1.4,
+            ev.z + Math.sin(ang) * spread
+          );
+          dummy.rotation.set(age * 2 + k, ang, age * 1.5);
+          dummy.scale.setScalar(sc);
+          dummy.updateMatrix();
+          fireballRef.current.setMatrixAt(fbCount++, dummy.matrix);
+        }
+      }
+
+      // Shockwave blast ring (0..0.95s)
+      if (age < 0.95 && ringRef.current && rgCount < 6) {
+        const t = age / 0.95;
+        const r = 1.5 + t * 22.0;
+        dummy.position.set(ev.x, ev.y + 0.5, ev.z);
+        dummy.rotation.set(-Math.PI / 2, 0, 0);
+        dummy.scale.set(r, r, Math.max(0.05, 1 - t));
+        dummy.updateMatrix();
+        ringRef.current.setMatrixAt(rgCount++, dummy.matrix);
+      }
+
+      // Rising billowing dark smoke plume (0.15..5.5s)
+      if (age > 0.12 && smokeRef.current) {
+        const t = (age - 0.12) / 5.38;
+        for (let k = 0; k < 8 && smCount < 48; k++) {
+          const ang = k * 2.1 + ev.id;
+          const rise = t * (16 + k * 2.4);
+          const puffR = (2.2 + t * 7.8) * (1 - Math.max(0, t - 0.72) / 0.28);
+          if (puffR <= 0.05) continue;
+          dummy.position.set(
+            ev.x + Math.cos(ang) * (1.2 + t * 4.5),
+            ev.y + rise,
+            ev.z + Math.sin(ang) * (1.2 + t * 4.5)
+          );
+          dummy.rotation.set(age * 0.5 + k, ang, 0);
+          dummy.scale.setScalar(puffR);
+          dummy.updateMatrix();
+          smokeRef.current.setMatrixAt(smCount++, dummy.matrix);
+        }
+      }
+    }
+
+    if (fireballRef.current) {
+      fireballRef.current.count = fbCount;
+      fireballRef.current.instanceMatrix.needsUpdate = true;
+    }
+    if (smokeRef.current) {
+      smokeRef.current.count = smCount;
+      smokeRef.current.instanceMatrix.needsUpdate = true;
+    }
+    if (ringRef.current) {
+      ringRef.current.count = rgCount;
+      ringRef.current.instanceMatrix.needsUpdate = true;
+    }
+    if (flashLightRef.current) {
+      flashLightRef.current.intensity = maxFlash;
+      flashLightRef.current.position.set(fx, fy, fz);
+    }
+  });
+
+  return (
+    <group>
+      <pointLight ref={flashLightRef} intensity={0} distance={95} decay={1.6} color="#ff7a1a" />
+      <instancedMesh ref={fireballRef} args={[undefined, undefined, 36]} frustumCulled={false}>
+        <dodecahedronGeometry args={[1, 1]} />
+        <meshBasicMaterial color="#ff6a00" transparent opacity={0.92} toneMapped={false} />
+      </instancedMesh>
+      <instancedMesh ref={ringRef} args={[undefined, undefined, 6]} frustumCulled={false}>
+        <ringGeometry args={[0.82, 1.0, 32]} />
+        <meshBasicMaterial color="#ffd080" transparent opacity={0.72} side={THREE.DoubleSide} toneMapped={false} />
+      </instancedMesh>
+      <instancedMesh ref={smokeRef} args={[undefined, undefined, 48]} frustumCulled={false}>
+        <dodecahedronGeometry args={[1, 1]} />
+        <meshStandardMaterial color="#18181b" roughness={1} transparent opacity={0.68} depthWrite={false} />
+      </instancedMesh>
+    </group>
+  );
+}
+
+/** All 4 World Helicopters + Concrete Aviation Helipads + Explosion VFX across Greater Henzia! */
 export function HenziaHelicopters() {
   return (
     <group>
-      {HELICOPTER_SPAWNS.map((sp, i) => (
+      {HELICOPTER_SPAWNS.map((sp) => (
         <HelipadApron key={`pad_${sp.id}`} x={sp.x} y={sp.y} z={sp.z} yaw={sp.yaw} />
       ))}
       {HELICOPTER_SPAWNS.map((sp, i) => (
         <HelicopterUnit key={sp.id} index={i} />
       ))}
+      <HelicopterExplosionsFX />
     </group>
   );
 }
