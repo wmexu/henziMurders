@@ -5,6 +5,7 @@ import { useGLTF } from '@react-three/drei';
 useGLTF.preload('/models/ferrari.glb', '/draco/');
 
 export interface SupercarHandle {
+  setPaint: (hex: string, metalness?: number, roughness?: number) => void;
   setTelemetry: (opts: {
     steerAngle: number;
     steeringWheelRad?: number;
@@ -213,6 +214,12 @@ export const HenziaSupercar = forwardRef<SupercarHandle, HenziaSupercarProps>(fu
   useImperativeHandle(
     ref,
     () => ({
+      setPaint: (hex: string, m?: number, r?: number) => {
+        rig.bodyMat.color.set(hex);
+        if (m !== undefined) rig.bodyMat.metalness = m;
+        if (r !== undefined) rig.bodyMat.roughness = r;
+        rig.bodyMat.needsUpdate = true;
+      },
       setTelemetry: ({ steerAngle, steeringWheelRad, wheelSpin, braking, reversing, lightsOn, nitroActive, pitch, roll }) => {
         if (rig.knuckleFL) rig.knuckleFL.rotation.y = steerAngle;
         if (rig.knuckleFR) rig.knuckleFR.rotation.y = steerAngle;

@@ -1,13 +1,13 @@
-import { useRef } from 'react';
+import { useRef, useState } from 'react';
 import * as THREE from 'three';
 import { useFrame } from '@react-three/fiber';
 import { Html } from '@react-three/drei';
 import { henziaRefs } from '../../game/henziaRefs';
-import { useHenziaStore } from '../../game/henziaStore';
+import { CAR_PAINTS, useHenziaStore } from '../../game/henziaStore';
 import { HENZIA_MISSIONS, sampleWorldGround } from '../../game/henziaWorld';
 import { HenziaSupercar, SupercarHandle } from './HenziaSupercar';
 
-/** Remote online player synced via Supabase Realtime Broadcast (20Hz lerp/slerp!) */
+/** Remote online player synced via Supabase Realtime Broadcast (20Hz lerp/slerp + live paint sync!) */
 function RemotePlayerCar({ id }: { id: string }) {
   const groupRef = useRef<THREE.Group>(null);
   const carRef = useRef<SupercarHandle>(null);
@@ -16,13 +16,28 @@ function RemotePlayerCar({ id }: { id: string }) {
   const initRef = useRef(false);
 
   const initial = henziaRefs.remoteVehicles.get(id);
-  const color = initial?.color || '#0891b2';
-  const name = initial?.name || 'Driver';
+  const initialColor = initial?.color || '#d40d1d';
+  const initialPaint = CAR_PAINTS.find((p) => p.hex.toLowerCase() === initialColor.toLowerCase());
+  const lastColorRef = useRef(initialColor);
+  const lastNameRef = useRef(initial?.name || 'Driver');
+  const [displayName, setDisplayName] = useState(initial?.name || 'Driver');
 
   useFrame((_, rawDelta) => {
     const dt = Math.min(rawDelta, 0.05);
     const rv = henziaRefs.remoteVehicles.get(id);
     if (!rv || !groupRef.current) return;
+
+    // Live multiplayer car paint sync (instant repaint whenever remote player changes paint in Settings!)
+    if (rv.color && rv.color !== lastColorRef.current && carRef.current) {
+      lastColorRef.current = rv.color;
+      const matched = CAR_PAINTS.find((p) => p.hex.toLowerCase() === rv.color.toLowerCase());
+      carRef.current.setPaint(rv.color, matched?.metalness ?? 0.84, matched?.roughness ?? 0.14);
+    }
+
+    if (rv.name && rv.name !== lastNameRef.current) {
+      lastNameRef.current = rv.name;
+      setDisplayName(rv.name);
+    }
 
     if (!initRef.current) {
       smoothPos.current.set(rv.x, rv.y, rv.z);
@@ -57,7 +72,13 @@ function RemotePlayerCar({ id }: { id: string }) {
 
   return (
     <group ref={groupRef}>
-      <HenziaSupercar ref={carRef} paintHex={color} isHero={false} />
+      <HenziaSupercar
+        ref={carRef}
+        paintHex={initialColor}
+        metalness={initialPaint?.metalness ?? 0.84}
+        roughness={initialPaint?.roughness ?? 0.14}
+        isHero={false}
+      />
       <Html position={[0, 2.35, 0]} center distanceFactor={28} style={{ pointerEvents: 'none' }}>
         <div
           style={{
@@ -71,7 +92,7 @@ function RemotePlayerCar({ id }: { id: string }) {
             whiteSpace: 'nowrap',
           }}
         >
-          {name}
+          {displayName}
         </div>
       </Html>
     </group>
