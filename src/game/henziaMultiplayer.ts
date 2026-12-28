@@ -3,7 +3,7 @@ import { henziaRefs } from './henziaRefs';
 import { CAR_PAINTS, useHenziaStore } from './henziaStore';
 import { LobbyMember, useGameStore } from './store';
 import { advertisePublicServer } from './supabaseMultiplayer';
-import { ServerConfig } from './types';
+import { AccessoryType, ServerConfig } from './types';
 
 /**
  * HENZIA Pure WebSocket Supabase Realtime Multiplayer (ZERO Postgres writes!)
@@ -150,16 +150,34 @@ export function connectHenziaRoom(server: ServerConfig) {
   // 20 Hz remote vehicle & on-foot player state sync
   ch.on('broadcast', { event: 'v' }, ({ payload }) => {
     if (!payload || payload.i === useGameStore.getState().playerId) return;
-    const existed = henziaRefs.remoteVehicles.has(payload.i);
+    const prev = henziaRefs.remoteVehicles.get(payload.i);
+    const existed = Boolean(prev);
+    const mode: 'driving' | 'on_foot' = payload.m === 1 ? 'on_foot' : 'driving';
+    const x = Number(payload.x) || 0;
+    const y = Number(payload.y) || 1.6;
+    const z = Number(payload.z) || 0;
+    const yaw = Number(payload.y0) || 0;
+    // Separate persistent car transform (falls back cleanly if an older client sends no cx/cy/cz)
+    const carX = typeof payload.cx === 'number' ? payload.cx : mode === 'driving' ? x : prev?.carX ?? x;
+    const carY = typeof payload.cy === 'number' ? payload.cy : mode === 'driving' ? y : prev?.carY ?? y;
+    const carZ = typeof payload.cz === 'number' ? payload.cz : mode === 'driving' ? z : prev?.carZ ?? z;
+    const carYaw = typeof payload.cy0 === 'number' ? payload.cy0 : mode === 'driving' ? yaw : prev?.carYaw ?? yaw;
+
     henziaRefs.remoteVehicles.set(payload.i, {
       id: payload.i,
       name: typeof payload.n === 'string' ? payload.n : 'Driver',
       color: typeof payload.c === 'string' ? payload.c : '#d40d1d',
-      mode: payload.m === 1 ? 'on_foot' : 'driving',
-      x: Number(payload.x) || 0,
-      y: Number(payload.y) || 1.6,
-      z: Number(payload.z) || 0,
-      yaw: Number(payload.y0) || 0,
+      suitAccent: typeof payload.sa === 'string' ? payload.sa : '#ef4444',
+      accessory: (typeof payload.ac === 'string' ? payload.ac : 'none') as AccessoryType,
+      mode,
+      x,
+      y,
+      z,
+      yaw,
+      carX,
+      carY,
+      carZ,
+      carYaw,
       pitch: Number(payload.p) || 0,
       roll: Number(payload.r) || 0,
       speed: Number(payload.s) || 0,
@@ -244,11 +262,17 @@ export function connectHenziaRoom(server: ServerConfig) {
             i: g.playerId,
             n: g.playerName,
             c: paint.hex,
+            sa: g.playerAccent,
+            ac: g.playerAccessory,
             m: hz.mode === 'on_foot' ? 1 : 0,
             x: q2(pos.x),
             y: q2(pos.y),
             z: q2(pos.z),
             y0: q2(hz.mode === 'driving' ? henziaRefs.carYaw : henziaRefs.footYaw),
+            cx: q2(henziaRefs.carPos.x),
+            cy: q2(henziaRefs.carPos.y),
+            cz: q2(henziaRefs.carPos.z),
+            cy0: q2(henziaRefs.carYaw),
             p: q2(henziaRefs.carPitch),
             r: q2(henziaRefs.carRoll),
             s: q2(hz.mode === 'driving' ? henziaRefs.speedMs : henziaRefs.footSpeed),

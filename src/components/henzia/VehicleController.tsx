@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { useFrame, useThree } from '@react-three/fiber';
 import { henziaRefs } from '../../game/henziaRefs';
@@ -336,7 +336,7 @@ export function VehicleController() {
           const fz = safeExit.z;
           const fy = Math.max(0.05, sampleVisualSurface(fx, fz).y);
           henziaRefs.footPos.set(fx, fy, fz);
-          henziaRefs.footYaw = henziaRefs.carYaw;
+          henziaRefs.footYaw = henziaRefs.carYaw + Math.PI;
           henziaRefs.footSpeed = 0;
           camYawRef.current = henziaRefs.carYaw;
           camPitchRef.current = 0.08;
@@ -1091,7 +1091,9 @@ export function VehicleController() {
 
       {/* Real 2-Bone Analytical IK Walking & Crouching Player Avatar (from henziMurders!) */}
       {mode === 'on_foot' && cameraMode === 'tps' && (
-        <OperativeAvatar operative={localOperative} showLabel={false} />
+        <Suspense fallback={null}>
+          <OperativeAvatar operative={localOperative} showLabel={false} />
+        </Suspense>
       )}
 
       {/* Rear Tire Drift Smoke Pool */}

@@ -1,33 +1,71 @@
-import { useRef, useState } from 'react';
+import { Suspense, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { useFrame } from '@react-three/fiber';
 import { Html } from '@react-three/drei';
 import { henziaRefs } from '../../game/henziaRefs';
 import { CAR_PAINTS, useHenziaStore } from '../../game/henziaStore';
 import { HENZIA_MISSIONS, sampleWorldGround } from '../../game/henziaWorld';
+import { AccessoryType, Operative } from '../../game/types';
 import { HenziaSupercar, SupercarHandle } from './HenziaSupercar';
+import { OperativeAvatar } from '../OperativeAvatar';
 
-/** Remote online player synced via Supabase Realtime Broadcast (20Hz lerp/slerp + live paint sync!) */
+/**
+ * Remote online player synced via Supabase Realtime Broadcast (20Hz lerp/slerp):
+ * - When DRIVING: renders their live painted Ferrari 458 with spinning/steering wheels, lights & nameplate.
+ * - When ON FOOT: keeps their painted Ferrari parked right where they exited it AND renders their full
+ *   2-bone IK animated OperativeAvatar (walking, sprinting, crouching, jumping, exact accessory & tie color)
+ *   with nameplate smoothly tracking the character!
+ */
 function RemotePlayerCar({ id }: { id: string }) {
-  const groupRef = useRef<THREE.Group>(null);
+  const carGroupRef = useRef<THREE.Group>(null);
+  const footLabelRef = useRef<THREE.Group>(null);
   const carRef = useRef<SupercarHandle>(null);
-  const smoothPos = useRef(new THREE.Vector3());
-  const smoothYaw = useRef(0);
-  const initRef = useRef(false);
+
+  const smoothCarPos = useRef(new THREE.Vector3());
+  const smoothCarYaw = useRef(0);
+  const smoothFootPos = useRef(new THREE.Vector3());
+  const initCarRef = useRef(false);
+  const initFootRef = useRef(false);
 
   const initial = henziaRefs.remoteVehicles.get(id);
   const initialColor = initial?.color || '#d40d1d';
   const initialPaint = CAR_PAINTS.find((p) => p.hex.toLowerCase() === initialColor.toLowerCase());
+
   const lastColorRef = useRef(initialColor);
   const lastNameRef = useRef(initial?.name || 'Driver');
+  const lastModeRef = useRef<'driving' | 'on_foot'>(initial?.mode || 'driving');
+  const lastAccentRef = useRef(initial?.suitAccent || '#ef4444');
+  const lastAccRef = useRef<AccessoryType>(initial?.accessory || 'none');
+
   const [displayName, setDisplayName] = useState(initial?.name || 'Driver');
+  const [isOnFoot, setIsOnFoot] = useState(initial?.mode === 'on_foot');
+  const [avatarStyle, setAvatarStyle] = useState<{ suitAccent: string; accessory: AccessoryType }>({
+    suitAccent: initial?.suitAccent || '#ef4444',
+    accessory: initial?.accessory || 'none',
+  });
+
+  // Mutable Operative object read at 60 FPS inside OperativeAvatar.useFrame with ZERO React re-renders!
+  const operativeRef = useRef<Operative>({
+    id,
+    name: initial?.name || 'Driver',
+    role: 'innocent',
+    isBot: false,
+    alive: true,
+    position: [initial?.x ?? 0, initial?.y ?? 1.6, initial?.z ?? 0],
+    yaw: initial?.yaw ?? 0,
+    speed: 0,
+    weaponEquipped: false,
+    crouching: Boolean(initial?.crouching),
+    accessory: initial?.accessory || 'none',
+    suitAccent: initial?.suitAccent || '#ef4444',
+  });
 
   useFrame((_, rawDelta) => {
     const dt = Math.min(rawDelta, 0.05);
     const rv = henziaRefs.remoteVehicles.get(id);
-    if (!rv || !groupRef.current) return;
+    if (!rv) return;
 
-    // Live multiplayer car paint sync (instant repaint whenever remote player changes paint in Settings!)
+    // 1. Live multiplayer car paint sync (instant repaint whenever remote player changes paint in Settings!)
     if (rv.color && rv.color !== lastColorRef.current && carRef.current) {
       lastColorRef.current = rv.color;
       const matched = CAR_PAINTS.find((p) => p.hex.toLowerCase() === rv.color.toLowerCase());
@@ -36,65 +74,155 @@ function RemotePlayerCar({ id }: { id: string }) {
 
     if (rv.name && rv.name !== lastNameRef.current) {
       lastNameRef.current = rv.name;
+      operativeRef.current.name = rv.name;
       setDisplayName(rv.name);
     }
 
-    if (!initRef.current) {
-      smoothPos.current.set(rv.x, rv.y, rv.z);
-      smoothYaw.current = rv.yaw;
-      initRef.current = true;
-    } else {
-      const alpha = Math.min(1, dt * 14);
-      smoothPos.current.x = THREE.MathUtils.lerp(smoothPos.current.x, rv.x, alpha);
-      smoothPos.current.y = THREE.MathUtils.lerp(smoothPos.current.y, rv.y, alpha);
-      smoothPos.current.z = THREE.MathUtils.lerp(smoothPos.current.z, rv.z, alpha);
-      let dy = rv.yaw - smoothYaw.current;
-      while (dy > Math.PI) dy -= Math.PI * 2;
-      while (dy < -Math.PI) dy += Math.PI * 2;
-      smoothYaw.current += dy * alpha;
+    if (rv.suitAccent !== lastAccentRef.current || rv.accessory !== lastAccRef.current) {
+      lastAccentRef.current = rv.suitAccent;
+      lastAccRef.current = rv.accessory;
+      operativeRef.current.suitAccent = rv.suitAccent;
+      operativeRef.current.accessory = rv.accessory;
+      setAvatarStyle({ suitAccent: rv.suitAccent, accessory: rv.accessory });
     }
 
-    groupRef.current.position.copy(smoothPos.current);
-    groupRef.current.rotation.set(0, smoothYaw.current, 0);
+    if (rv.mode !== lastModeRef.current) {
+      lastModeRef.current = rv.mode;
+      if (rv.mode === 'on_foot') {
+        // Snap foot position & yaw cleanly on exit so character steps straight out of the car (no flying lerp!)
+        smoothFootPos.current.set(rv.x, rv.y, rv.z);
+        operativeRef.current.position = [rv.x, rv.y, rv.z];
+        operativeRef.current.yaw = rv.yaw;
+        operativeRef.current.speed = Math.abs(rv.speed);
+        operativeRef.current.crouching = Boolean(rv.crouching);
+        initFootRef.current = true;
+      }
+      setIsOnFoot(rv.mode === 'on_foot');
+    }
 
+    // 2. Smoothly update the remote player's Ferrari 458 (drives when driving, stays parked when on_foot!)
+    const alpha = Math.min(1, dt * 14);
+    if (!initCarRef.current) {
+      smoothCarPos.current.set(rv.carX, rv.carY, rv.carZ);
+      smoothCarYaw.current = rv.carYaw;
+      initCarRef.current = true;
+    } else {
+      smoothCarPos.current.x = THREE.MathUtils.lerp(smoothCarPos.current.x, rv.carX, alpha);
+      smoothCarPos.current.y = THREE.MathUtils.lerp(smoothCarPos.current.y, rv.carY, alpha);
+      smoothCarPos.current.z = THREE.MathUtils.lerp(smoothCarPos.current.z, rv.carZ, alpha);
+      let dy = rv.carYaw - smoothCarYaw.current;
+      while (dy > Math.PI) dy -= Math.PI * 2;
+      while (dy < -Math.PI) dy += Math.PI * 2;
+      smoothCarYaw.current += dy * alpha;
+    }
+
+    if (carGroupRef.current) {
+      carGroupRef.current.position.copy(smoothCarPos.current);
+      carGroupRef.current.rotation.set(0, smoothCarYaw.current, 0);
+    }
+
+    const drivingNow = rv.mode === 'driving';
     carRef.current?.setTelemetry({
-      steerAngle: rv.steer,
+      steerAngle: drivingNow ? rv.steer : 0,
       wheelSpin: rv.wheelSpin,
-      braking: rv.braking,
-      reversing: rv.speed < -0.5,
+      braking: drivingNow ? rv.braking : false,
+      reversing: drivingNow ? rv.speed < -0.5 : false,
       lightsOn: rv.lights,
       nitroActive: false,
-      pitch: rv.pitch,
-      roll: rv.roll,
+      pitch: drivingNow ? rv.pitch : 0,
+      roll: drivingNow ? rv.roll : 0,
       suspensionY: 0,
     });
+
+    // 3. When ON FOOT, feed live walking/sprinting/crouching coordinates directly to OperativeAvatar!
+    if (rv.mode === 'on_foot') {
+      const op = operativeRef.current;
+      op.position[0] = rv.x;
+      op.position[1] = rv.y;
+      op.position[2] = rv.z;
+      op.yaw = rv.yaw;
+      op.speed = Math.abs(rv.speed);
+      op.crouching = Boolean(rv.crouching);
+
+      if (!initFootRef.current) {
+        smoothFootPos.current.set(rv.x, rv.y, rv.z);
+        initFootRef.current = true;
+      } else {
+        smoothFootPos.current.x = THREE.MathUtils.lerp(smoothFootPos.current.x, rv.x, alpha);
+        smoothFootPos.current.y = THREE.MathUtils.lerp(smoothFootPos.current.y, rv.y, alpha);
+        smoothFootPos.current.z = THREE.MathUtils.lerp(smoothFootPos.current.z, rv.z, alpha);
+      }
+      if (footLabelRef.current) {
+        footLabelRef.current.position.set(
+          smoothFootPos.current.x,
+          smoothFootPos.current.y + (rv.crouching ? 1.55 : 2.12),
+          smoothFootPos.current.z
+        );
+      }
+    }
   });
 
+  // Sync style fields on mutable ref when avatarStyle triggers re-render
+  operativeRef.current.suitAccent = avatarStyle.suitAccent;
+  operativeRef.current.accessory = avatarStyle.accessory;
+
   return (
-    <group ref={groupRef}>
-      <HenziaSupercar
-        ref={carRef}
-        paintHex={initialColor}
-        metalness={initialPaint?.metalness ?? 0.84}
-        roughness={initialPaint?.roughness ?? 0.14}
-        isHero={false}
-      />
-      <Html position={[0, 2.35, 0]} center distanceFactor={28} style={{ pointerEvents: 'none' }}>
-        <div
-          style={{
-            padding: '3px 10px',
-            borderRadius: '9999px',
-            background: 'rgba(0,0,0,0.72)',
-            border: '1px solid rgba(255,255,255,0.2)',
-            color: '#fff',
-            fontSize: '11px',
-            fontWeight: 600,
-            whiteSpace: 'nowrap',
-          }}
-        >
-          {displayName}
-        </div>
-      </Html>
+    <group>
+      {/* Remote player's painted Ferrari 458 (drives with them, or stays parked when they exit!) */}
+      <group ref={carGroupRef}>
+        <HenziaSupercar
+          ref={carRef}
+          paintHex={initialColor}
+          metalness={initialPaint?.metalness ?? 0.84}
+          roughness={initialPaint?.roughness ?? 0.14}
+          isHero={false}
+        />
+        {!isOnFoot && (
+          <Html position={[0, 2.35, 0]} center distanceFactor={28} style={{ pointerEvents: 'none' }}>
+            <div
+              style={{
+                padding: '3px 10px',
+                borderRadius: '9999px',
+                background: 'rgba(0,0,0,0.72)',
+                border: '1px solid rgba(255,255,255,0.2)',
+                color: '#fff',
+                fontSize: '11px',
+                fontWeight: 600,
+                whiteSpace: 'nowrap',
+              }}
+            >
+              {displayName}
+            </div>
+          </Html>
+        )}
+      </group>
+
+      {/* Remote player's real animated 2-bone IK character when walking/crouching on foot! */}
+      {isOnFoot && (
+        <>
+          <Suspense fallback={null}>
+            <OperativeAvatar operative={operativeRef.current} showLabel={false} />
+          </Suspense>
+          <group ref={footLabelRef}>
+            <Html center distanceFactor={22} style={{ pointerEvents: 'none' }}>
+              <div
+                style={{
+                  padding: '3px 10px',
+                  borderRadius: '9999px',
+                  background: 'rgba(0,0,0,0.72)',
+                  border: '1px solid rgba(255,255,255,0.2)',
+                  color: '#fff',
+                  fontSize: '11px',
+                  fontWeight: 600,
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                {displayName}
+              </div>
+            </Html>
+          </group>
+        </>
+      )}
     </group>
   );
 }
@@ -127,7 +255,7 @@ function ActiveMissionBeacon() {
   );
 }
 
-/** Real online multiplayer Ferraris + Waypoint only (ZERO fake bot traffic cars!) */
+/** Real online multiplayer Ferraris + On-Foot Operatives + Waypoint only (ZERO fake bot traffic cars!) */
 export function HenziaTrafficAndMP() {
   const remoteIds = useHenziaStore((s) => s.remotePlayerIds);
 

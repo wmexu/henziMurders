@@ -998,7 +998,7 @@ export function HenziaHUD() {
       const fx = henziaRefs.carPos.x + leftX;
       const fz = henziaRefs.carPos.z + leftZ;
       henziaRefs.footPos.set(fx, Math.max(0.05, sampleWorldGround(fx, fz).y), fz);
-      henziaRefs.footYaw = henziaRefs.carYaw;
+      henziaRefs.footYaw = henziaRefs.carYaw + Math.PI;
       setMode('on_foot');
     } else {
       const d = henziaRefs.footPos.distanceTo(henziaRefs.carPos);

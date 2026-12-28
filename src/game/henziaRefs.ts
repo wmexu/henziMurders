@@ -6,15 +6,25 @@ import { HERO_CAR_SPAWN } from './henziaWorld';
  * VehicleController, Chase Camera, Shadow Tracker, Ocean/Terrain Streamer,
  * Supabase 20 Hz Broadcaster, and Canvas Minimap HUD.
  */
+import { AccessoryType } from './types';
+
 export interface RemoteVehicleState {
   id: string;
   name: string;
   color: string;
+  suitAccent: string;
+  accessory: AccessoryType;
   mode: 'driving' | 'on_foot';
+  // Active player focus position (car when driving, character when on foot — used by minimap & world map!)
   x: number;
   y: number;
   z: number;
   yaw: number;
+  // Separate persistent Ferrari 458 position so the car stays parked where the player exited it!
+  carX: number;
+  carY: number;
+  carZ: number;
+  carYaw: number;
   pitch: number;
   roll: number;
   speed: number;
