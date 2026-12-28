@@ -2,6 +2,9 @@ import { useEffect, useState } from 'react';
 import { ChevronLeft, ChevronRight, HelpCircle, Minus, Plus, Settings, Users } from 'lucide-react';
 import { useGameStore } from '../game/store';
 import { disconnectRoom } from '../game/supabaseMultiplayer';
+import { disconnectHenziaRoom } from '../game/henziaMultiplayer';
+import { henziaAudio } from '../game/henziaAudio';
+import { CAR_PAINTS, useHenziaStore } from '../game/henziaStore';
 
 type MenuTab = 'people' | 'settings' | 'help';
 
@@ -22,6 +25,19 @@ const CONTROLS_HELP = [
   { keys: 'Esc', action: 'Open / Close Menu' },
 ];
 
+const HENZIA_CONTROLS_HELP = [
+  { keys: 'W A S D', action: 'Drive / Walk' },
+  { keys: 'Shift', action: 'Sprint / Boost' },
+  { keys: 'Space', action: 'Handbrake Drift / Jump' },
+  { keys: 'F', action: 'Enter / Exit Vehicle' },
+  { keys: 'C', action: 'Crouch (On Foot)' },
+  { keys: 'V', action: 'Switch First / Third Person' },
+  { keys: 'L', action: 'Toggle Headlights' },
+  { keys: 'T', action: 'Cycle Time of Day' },
+  { keys: 'G', action: 'Free Cursor / Lock Cursor' },
+  { keys: 'Esc', action: 'Open / Close Menu' },
+];
+
 /**
  * 300ms bottom slide-up Roblox-inspired Escape Menu in pure OLED Black / Muzec / Apple iOS styling.
  * Strict requirements:
@@ -37,6 +53,8 @@ export function EscapeMenu() {
     playerName,
     playerAlive,
     hostId,
+    activeServer,
+    lobbyMembers,
     operatives,
     masterVolume,
     mouseSensitivity,
@@ -53,6 +71,19 @@ export function EscapeMenu() {
     respawnLocalPlayer,
     leaveServer,
   } = useGameStore();
+
+  const isHenzia = activeServer.gameId === 'henzia';
+  const timeOfDay = useHenziaStore((s) => s.timeOfDay);
+  const cycleTimeOfDay = useHenziaStore((s) => s.cycleTimeOfDay);
+  const carPaintId = useHenziaStore((s) => s.carPaintId);
+  const setCarPaint = useHenziaStore((s) => s.setCarPaint);
+  const currentPaint = CAR_PAINTS.find((p) => p.id === carPaintId) ?? CAR_PAINTS[0];
+
+  const cyclePaint = (dir: number) => {
+    const idx = CAR_PAINTS.findIndex((p) => p.id === carPaintId);
+    const next = CAR_PAINTS[(idx + dir + CAR_PAINTS.length) % CAR_PAINTS.length];
+    if (next) setCarPaint(next.id);
+  };
 
   const [tab, setTab] = useState<MenuTab>('people');
   const [isFullscreen, setIsFullscreen] = useState(() =>
@@ -152,6 +183,8 @@ export function EscapeMenu() {
 
   const handleLeave = () => {
     disconnectRoom();
+    disconnectHenziaRoom();
+    henziaAudio.stop();
     leaveServer();
   };
 
@@ -166,17 +199,33 @@ export function EscapeMenu() {
     setFov(FOV_OPTIONS[nextIdx]);
   };
 
-  const peopleList = [
-    { id: playerId, name: playerName, isMe: true, isHost: hostId === playerId, isBot: false, alive: playerAlive },
-    ...operatives.map((o) => ({
-      id: o.id,
-      name: o.name,
-      isMe: false,
-      isHost: hostId === o.id,
-      isBot: o.isBot,
-      alive: o.alive,
-    })),
-  ];
+  const peopleList = isHenzia
+    ? [
+        { id: playerId, name: playerName, isMe: true, isHost: hostId === playerId, isBot: false, alive: true },
+        ...lobbyMembers
+          .filter((m) => m.id !== playerId)
+          .map((m) => ({
+            id: m.id,
+            name: m.name,
+            isMe: false,
+            isHost: hostId === m.id,
+            isBot: false,
+            alive: true,
+          })),
+      ]
+    : [
+        { id: playerId, name: playerName, isMe: true, isHost: hostId === playerId, isBot: false, alive: playerAlive },
+        ...operatives.map((o) => ({
+          id: o.id,
+          name: o.name,
+          isMe: false,
+          isHost: hostId === o.id,
+          isBot: o.isBot,
+          alive: o.alive,
+        })),
+      ];
+
+  const activeControls = isHenzia ? HENZIA_CONTROLS_HELP : CONTROLS_HELP;
 
   return (
     <div
@@ -606,6 +655,73 @@ export function EscapeMenu() {
                       </button>
                     </div>
                   </div>
+
+                  {/* HENZIA-only pure monochrome environment & vehicle rows (inside Settings, zero HUD clutter!) */}
+                  {isHenzia && (
+                    <>
+                      <div
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          padding: '12px 14px',
+                          borderRadius: '14px',
+                          backgroundColor: '#0c0c0c',
+                          border: '1px solid rgba(255,255,255,0.08)',
+                        }}
+                      >
+                        <span style={{ fontSize: '14px', fontWeight: 500, color: '#ffffff' }}>Time of Day</span>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '16px', width: '260px', justifyContent: 'space-between' }}>
+                          <button
+                            onClick={cycleTimeOfDay}
+                            style={{ background: 'none', border: 'none', color: '#ffffff', cursor: 'pointer', display: 'flex' }}
+                          >
+                            <ChevronLeft size={18} />
+                          </button>
+                          <span style={{ fontSize: '13.5px', fontWeight: 500, color: '#e5e5e5', textTransform: 'capitalize' }}>
+                            {timeOfDay}
+                          </span>
+                          <button
+                            onClick={cycleTimeOfDay}
+                            style={{ background: 'none', border: 'none', color: '#ffffff', cursor: 'pointer', display: 'flex' }}
+                          >
+                            <ChevronRight size={18} />
+                          </button>
+                        </div>
+                      </div>
+
+                      <div
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          padding: '12px 14px',
+                          borderRadius: '14px',
+                          backgroundColor: '#0c0c0c',
+                          border: '1px solid rgba(255,255,255,0.08)',
+                        }}
+                      >
+                        <span style={{ fontSize: '14px', fontWeight: 500, color: '#ffffff' }}>Vehicle Paint</span>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '16px', width: '260px', justifyContent: 'space-between' }}>
+                          <button
+                            onClick={() => cyclePaint(-1)}
+                            style={{ background: 'none', border: 'none', color: '#ffffff', cursor: 'pointer', display: 'flex' }}
+                          >
+                            <ChevronLeft size={18} />
+                          </button>
+                          <span style={{ fontSize: '13.5px', fontWeight: 500, color: '#e5e5e5' }}>
+                            {currentPaint.name}
+                          </span>
+                          <button
+                            onClick={() => cyclePaint(1)}
+                            style={{ background: 'none', border: 'none', color: '#ffffff', cursor: 'pointer', display: 'flex' }}
+                          >
+                            <ChevronRight size={18} />
+                          </button>
+                        </div>
+                      </div>
+                    </>
+                  )}
                 </div>
               </div>
             </div>
@@ -625,7 +741,7 @@ export function EscapeMenu() {
                   overflow: 'hidden',
                 }}
               >
-                {CONTROLS_HELP.map((item, idx) => (
+                {activeControls.map((item, idx) => (
                   <div
                     key={item.keys}
                     style={{
@@ -634,7 +750,7 @@ export function EscapeMenu() {
                       justifyContent: 'space-between',
                       padding: '11px 16px',
                       borderBottom:
-                        idx < CONTROLS_HELP.length - 1 ? '1px solid rgba(255, 255, 255, 0.07)' : 'none',
+                        idx < activeControls.length - 1 ? '1px solid rgba(255, 255, 255, 0.07)' : 'none',
                     }}
                   >
                     <span style={{ fontSize: '13.5px', color: '#a1a1a1' }}>{item.action}</span>

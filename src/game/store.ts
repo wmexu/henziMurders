@@ -9,6 +9,7 @@ import {
   CoinItem,
   DroppedGun,
   FireSpot,
+  GameId,
   GraphicsQuality,
   Operative,
   Role,
@@ -28,6 +29,7 @@ import {
   findNextWaypointBFS,
 } from './mapData';
 import { soundEngine } from './sound';
+import { henziaAudio } from './henziaAudio';
 
 export interface LobbyMember {
   id: string;
@@ -47,6 +49,7 @@ export interface SyncedRoundPayload {
 interface GameStore {
   // Navigation & Server Browser
   screen: AppScreen;
+  selectedGame: GameId;
   publicServers: ServerConfig[];
   activeServer: ServerConfig;
   sceneReady: boolean;
@@ -120,6 +123,7 @@ interface GameStore {
 
   // Actions
   setScreen: (screen: AppScreen) => void;
+  setSelectedGame: (game: GameId) => void;
   setSceneReady: (ready: boolean) => void;
   setPublicServers: (servers: ServerConfig[]) => void;
   setPlayerName: (name: string) => void;
@@ -216,9 +220,22 @@ const urlInviteCode = (() => {
   return null;
 })();
 
+const urlGameId: GameId = (() => {
+  if (typeof window !== 'undefined') {
+    const g = new URLSearchParams(window.location.search).get('game');
+    if (g === 'henzia') return 'henzia';
+  }
+  return 'murder_mystery';
+})();
+
 const defaultServer: ServerConfig = {
-  code: urlInviteCode || 'FLOOR24',
-  name: urlInviteCode ? `Server ${urlInviteCode}` : 'Floor 24 Main',
+  code: urlInviteCode || (urlGameId === 'henzia' ? 'HENZIA-01' : 'FLOOR24'),
+  name: urlInviteCode
+    ? `Server ${urlInviteCode}`
+    : urlGameId === 'henzia'
+    ? 'Henzia City Main'
+    : 'Floor 24 Main',
+  gameId: urlGameId,
   isPublic: true,
   maxPlayers: 8,
   fillWithBots: true,
@@ -250,6 +267,7 @@ function computeStats(state: GameStore): RoundStatRow[] {
 
 export const useGameStore = create<GameStore>((set, get) => ({
   screen: urlInviteCode ? 'servers' : 'home',
+  selectedGame: urlGameId,
   publicServers: [],
   activeServer: defaultServer,
   sceneReady: false,
@@ -316,12 +334,14 @@ export const useGameStore = create<GameStore>((set, get) => ({
   tracers: [],
 
   setScreen: (screen) => set({ screen }),
+  setSelectedGame: (selectedGame) => set({ selectedGame }),
   setSceneReady: (sceneReady) => set({ sceneReady }),
   setPublicServers: (publicServers) => set({ publicServers }),
   setPlayerName: (name) => set({ playerName: name.slice(0, 18) || 'Operative' }),
   setMasterVolume: (step) => {
     const clamped = Math.max(0, Math.min(10, Math.round(step)));
     soundEngine.setVolume(clamped / 10);
+    henziaAudio.setVolume(clamped / 10);
     set({ masterVolume: clamped });
   },
   setMouseSensitivity: (step) => set({ mouseSensitivity: Math.max(1, Math.min(10, Math.round(step))) }),
@@ -406,12 +426,16 @@ export const useGameStore = create<GameStore>((set, get) => ({
 
   joinServer: (cfg, isCreator = false) => {
     soundEngine.stopAllLoops();
+    const resolvedGame: GameId = cfg.gameId ?? get().selectedGame ?? 'murder_mystery';
+    const normalizedCfg: ServerConfig = { ...cfg, gameId: resolvedGame };
     // Give the actual Server Creator a clean 60s Host priority against minor PC clock skew!
     const joinedNow = isCreator ? Date.now() - 60000 : Date.now();
     const pid = get().playerId;
     set({
       screen: 'in_server',
-      activeServer: cfg,
+      selectedGame: resolvedGame,
+      activeServer: normalizedCfg,
+      cameraMode: resolvedGame === 'henzia' ? 'tps' : 'fps',
       playerJoinedAt: joinedNow,
       slotMap: { [pid]: 0 },
       playerAccessory: ACCESSORY_CYCLE[0],

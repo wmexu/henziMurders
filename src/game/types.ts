@@ -1,4 +1,5 @@
 export type AppScreen = 'home' | 'servers' | 'in_server';
+export type GameId = 'murder_mystery' | 'henzia';
 export type Role = 'innocent' | 'sheriff' | 'murderer';
 export type RoundPhase =
   | 'waiting_host'
@@ -35,6 +36,7 @@ export const ACCESSORY_CYCLE: readonly AccessoryType[] = [
 export interface ServerConfig {
   code: string;
   name: string;
+  gameId?: GameId;
   isPublic: boolean;
   maxPlayers: number;
   fillWithBots: boolean;

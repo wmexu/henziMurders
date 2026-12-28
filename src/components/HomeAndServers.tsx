@@ -22,7 +22,9 @@ import {
   isSupabaseConfigured,
   requestPublicServersRefresh,
 } from '../game/supabaseMultiplayer';
-import { ServerConfig } from '../game/types';
+import { connectHenziaRoom } from '../game/henziaMultiplayer';
+import { henziaAudio } from '../game/henziaAudio';
+import { GameId, ServerConfig } from '../game/types';
 import { NoiseBackground, STOCK_NOISE_RAINBOW } from './ui/NoiseBackground';
 import { useIsMobileDevice } from './MobileControls';
 
@@ -36,15 +38,17 @@ function generateRoomCode() {
 export function HomeAndServers() {
   const {
     screen,
+    selectedGame,
     playerName,
     publicServers,
     setScreen,
+    setSelectedGame,
     setPlayerName,
     joinServer,
   } = useGameStore();
 
   const isMobile = useIsMobileDevice();
-  const [hoveredCard, setHoveredCard] = useState(false);
+  const [hoveredCard, setHoveredCard] = useState<GameId | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [createOpen, setCreateOpen] = useState(false);
   const [directCode, setDirectCode] = useState(() => {
@@ -54,6 +58,8 @@ export function HomeAndServers() {
     return '';
   });
 
+  const isHenziaSelected = selectedGame === 'henzia';
+
   // Create Server form state
   const [srvName, setSrvName] = useState('Floor 24 Night');
   const [srvPublic, setSrvPublic] = useState(true);
@@ -62,6 +68,13 @@ export function HomeAndServers() {
   const [srvDuration, setSrvDuration] = useState(180);
   const [createdCode, setCreatedCode] = useState(() => generateRoomCode());
   const [copiedLink, setCopiedLink] = useState(false);
+
+  const openGameServers = (gameId: GameId) => {
+    setSelectedGame(gameId);
+    setSrvName(gameId === 'henzia' ? 'Vice Coast Free Roam' : 'Floor 24 Night');
+    setSrvMaxPlayers(gameId === 'henzia' ? 12 : 8);
+    setScreen('servers');
+  };
 
   // Connect lightweight Supabase public server directory + live 3s auto-refresh (no reload needed!)
   useEffect(() => {
@@ -98,18 +111,26 @@ export function HomeAndServers() {
       // Ignore if environment denies fullscreen
     }
 
-    joinServer(cfg, isCreator);
-    connectRoom(cfg);
+    const resolvedCfg: ServerConfig = { ...cfg, gameId: cfg.gameId ?? selectedGame };
+    joinServer(resolvedCfg, isCreator);
+    if (resolvedCfg.gameId === 'henzia') {
+      henziaAudio.unlock();
+      henziaAudio.setVolume(useGameStore.getState().masterVolume / 10);
+      connectHenziaRoom(resolvedCfg);
+    } else {
+      connectRoom(resolvedCfg);
+    }
   };
 
   const handleCreateAndJoin = () => {
     const code = createdCode || generateRoomCode();
     const cfg: ServerConfig = {
       code,
-      name: srvName.trim() || 'Floor 24 Server',
+      name: srvName.trim() || (isHenziaSelected ? 'Henzia City Server' : 'Floor 24 Server'),
+      gameId: selectedGame,
       isPublic: srvPublic,
       maxPlayers: srvMaxPlayers,
-      fillWithBots: srvFillBots,
+      fillWithBots: isHenziaSelected ? false : srvFillBots,
       roundDuration: srvDuration,
       hostName: playerName,
       playerCount: 1,
@@ -125,9 +146,10 @@ export function HomeAndServers() {
       existing || {
         code: clean,
         name: `Server ${clean}`,
+        gameId: selectedGame,
         isPublic: false,
-        maxPlayers: 8,
-        fillWithBots: true,
+        maxPlayers: isHenziaSelected ? 12 : 8,
+        fillWithBots: !isHenziaSelected,
         roundDuration: 180,
         hostName: 'Host',
         playerCount: 1,
@@ -136,13 +158,27 @@ export function HomeAndServers() {
   };
 
   const handleQuickPlay = () => {
-    const openPublic = publicServers.find((s) => s.playerCount < s.maxPlayers);
+    const gameServers = publicServers.filter((s) => (s.gameId ?? 'murder_mystery') === selectedGame);
+    const openPublic = gameServers.find((s) => s.playerCount < s.maxPlayers);
     if (openPublic) {
       enterServer(openPublic);
+    } else if (isHenziaSelected) {
+      enterServer({
+        code: 'HENZIA-01',
+        name: 'Henzia City Public',
+        gameId: 'henzia',
+        isPublic: true,
+        maxPlayers: 12,
+        fillWithBots: false,
+        roundDuration: 0,
+        hostName: playerName,
+        playerCount: 1,
+      });
     } else {
       enterServer({
         code: 'FLOOR24',
         name: 'Floor 24 Public',
+        gameId: 'murder_mystery',
         isPublic: true,
         maxPlayers: 8,
         fillWithBots: true,
@@ -155,8 +191,8 @@ export function HomeAndServers() {
 
   const inviteUrl =
     typeof window !== 'undefined'
-      ? `${window.location.origin}${window.location.pathname}?room=${createdCode}`
-      : `?room=${createdCode}`;
+      ? `${window.location.origin}${window.location.pathname}?game=${selectedGame}&room=${createdCode}`
+      : `?game=${selectedGame}&room=${createdCode}`;
 
   const handleCopyCreateInvite = () => {
     navigator.clipboard?.writeText(inviteUrl).catch(() => {});
@@ -164,15 +200,23 @@ export function HomeAndServers() {
     setTimeout(() => setCopiedLink(false), 1800);
   };
 
-  const totalActivePlayers = publicServers.reduce((acc, s) => acc + s.playerCount, 0);
+  const mmActivePlayers = publicServers
+    .filter((s) => (s.gameId ?? 'murder_mystery') === 'murder_mystery')
+    .reduce((acc, s) => acc + s.playerCount, 0);
+  const henziaActivePlayers = publicServers
+    .filter((s) => s.gameId === 'henzia')
+    .reduce((acc, s) => acc + s.playerCount, 0);
+
   const q = searchQuery.trim().toLowerCase();
-  const matchesHomeGame = !q || 'murder mystery floor 24 office henzimurders'.includes(q);
+  const matchesMurderMystery = !q || 'murder mystery floor 24 office henzimurders'.includes(q);
+  const matchesHenzia = !q || 'henzia gta vi 6 vice coast open world city cars rpg'.includes(q);
   const filteredPublicServers = publicServers.filter(
     (srv) =>
-      !q ||
-      srv.name.toLowerCase().includes(q) ||
-      srv.code.toLowerCase().includes(q) ||
-      srv.hostName.toLowerCase().includes(q)
+      (srv.gameId ?? 'murder_mystery') === selectedGame &&
+      (!q ||
+        srv.name.toLowerCase().includes(q) ||
+        srv.code.toLowerCase().includes(q) ||
+        srv.hostName.toLowerCase().includes(q))
   );
 
   return (
@@ -378,102 +422,175 @@ export function HomeAndServers() {
                 Recommended For You
               </div>
 
-              {/* Single Featured Game Card: Murder Mystery */}
+              {/* Experience Cards: Murder Mystery + HENZIA (20km Open World) */}
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: '20px' }}>
-                {matchesHomeGame ? (
-                <div
-                  onMouseEnter={() => setHoveredCard(true)}
-                  onMouseLeave={() => setHoveredCard(false)}
-                  onClick={() => setScreen('servers')}
-                  style={{
-                    width: '324px',
-                    borderRadius: '24px',
-                    backgroundColor: '#0c0c0c',
-                    border: `1px solid ${hoveredCard ? 'rgba(255,255,255,0.22)' : 'rgba(255,255,255,0.10)'}`,
-                    padding: '12px',
-                    cursor: 'pointer',
-                    transition: 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1), border-color 180ms ease',
-                    transform: hoveredCard ? 'translateY(-3px)' : 'translateY(0)',
-                  }}
-                >
-                  {/* Photorealistic Blender Cycles Floor 24 Cover */}
+                {matchesMurderMystery && (
                   <div
+                    onMouseEnter={() => setHoveredCard('murder_mystery')}
+                    onMouseLeave={() => setHoveredCard(null)}
+                    onClick={() => openGameServers('murder_mystery')}
                     style={{
-                      position: 'relative',
-                      width: '100%',
-                      aspectRatio: '16 / 9',
-                      borderRadius: '14px',
-                      overflow: 'hidden',
-                      backgroundColor: '#161616',
+                      width: '324px',
+                      borderRadius: '24px',
+                      backgroundColor: '#0c0c0c',
+                      border: `1px solid ${hoveredCard === 'murder_mystery' ? 'rgba(255,255,255,0.22)' : 'rgba(255,255,255,0.10)'}`,
+                      padding: '12px',
+                      cursor: 'pointer',
+                      transition: 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1), border-color 180ms ease',
+                      transform: hoveredCard === 'murder_mystery' ? 'translateY(-3px)' : 'translateY(0)',
                     }}
                   >
-                    <img
-                      src="/previews/cover_lobby.jpg"
-                      alt="Murder Mystery — Floor 24"
+                    <div
                       style={{
+                        position: 'relative',
                         width: '100%',
-                        height: '100%',
-                        objectFit: 'cover',
-                        transition: 'transform 350ms ease',
-                        transform: hoveredCard ? 'scale(1.03)' : 'scale(1)',
-                      }}
-                    />
-                  </div>
-
-                  {/* Card Info */}
-                  <div style={{ padding: '12px 4px 4px' }}>
-                    <div
-                      style={{
-                        fontSize: '16px',
-                        fontWeight: 600,
-                        letterSpacing: '-0.025em',
-                        color: '#ffffff',
+                        aspectRatio: '16 / 9',
+                        borderRadius: '14px',
+                        overflow: 'hidden',
+                        backgroundColor: '#161616',
                       }}
                     >
-                      Murder Mystery
+                      <img
+                        src="/previews/cover_lobby.jpg"
+                        alt="Murder Mystery — Floor 24"
+                        style={{
+                          width: '100%',
+                          height: '100%',
+                          objectFit: 'cover',
+                          transition: 'transform 350ms ease',
+                          transform: hoveredCard === 'murder_mystery' ? 'scale(1.03)' : 'scale(1)',
+                        }}
+                      />
                     </div>
+
+                    <div style={{ padding: '12px 4px 4px' }}>
+                      <div style={{ fontSize: '16px', fontWeight: 600, letterSpacing: '-0.025em', color: '#ffffff' }}>
+                        Murder Mystery
+                      </div>
+                      <div
+                        className="tabular-nums"
+                        style={{
+                          marginTop: '4px',
+                          fontSize: '12.5px',
+                          color: '#a1a1a1',
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: '8px',
+                        }}
+                      >
+                        <span>Floor 24 · Office</span>
+                        <span style={{ color: '#666666' }}>·</span>
+                        <span>{mmActivePlayers > 0 ? `${mmActivePlayers} active` : 'Ready'}</span>
+                      </div>
+                    </div>
+
                     <div
-                      className="tabular-nums"
                       style={{
-                        marginTop: '4px',
-                        fontSize: '12.5px',
-                        color: '#a1a1a1',
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: '8px',
+                        overflow: 'hidden',
+                        maxHeight: hoveredCard === 'murder_mystery' || isMobile ? '68px' : '0px',
+                        opacity: hoveredCard === 'murder_mystery' || isMobile ? 1 : 0,
+                        marginTop: hoveredCard === 'murder_mystery' || isMobile ? '12px' : '0px',
+                        transition: 'max-height 220ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease, margin-top 200ms ease',
+                      }}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        openGameServers('murder_mystery');
                       }}
                     >
-                      <span>Floor 24 · Office</span>
-                      <span style={{ color: '#666666' }}>·</span>
-                      <span>
-                        {totalActivePlayers > 0 ? `${totalActivePlayers} active` : 'Ready'}
-                      </span>
+                      <NoiseBackground gradientColors={STOCK_NOISE_RAINBOW} noiseIntensity={0.22} fullWidth>
+                        <button className="noise-bg-inner-btn" style={{ height: '42px' }}>
+                          <Play size={14} fill="#ffffff" strokeWidth={0} />
+                          <span>Play</span>
+                        </button>
+                      </NoiseBackground>
                     </div>
                   </div>
+                )}
 
-                  {/* On Hover (or directly visible on Touch Mobile): Muzec Noise Rainbow Play Button! */}
+                {matchesHenzia && (
                   <div
+                    onMouseEnter={() => setHoveredCard('henzia')}
+                    onMouseLeave={() => setHoveredCard(null)}
+                    onClick={() => openGameServers('henzia')}
                     style={{
-                      overflow: 'hidden',
-                      maxHeight: hoveredCard || isMobile ? '68px' : '0px',
-                      opacity: hoveredCard || isMobile ? 1 : 0,
-                      marginTop: hoveredCard || isMobile ? '12px' : '0px',
-                      transition: 'max-height 220ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease, margin-top 200ms ease',
-                    }}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setScreen('servers');
+                      width: '324px',
+                      borderRadius: '24px',
+                      backgroundColor: '#0c0c0c',
+                      border: `1px solid ${hoveredCard === 'henzia' ? 'rgba(255,255,255,0.22)' : 'rgba(255,255,255,0.10)'}`,
+                      padding: '12px',
+                      cursor: 'pointer',
+                      transition: 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1), border-color 180ms ease',
+                      transform: hoveredCard === 'henzia' ? 'translateY(-3px)' : 'translateY(0)',
                     }}
                   >
-                    <NoiseBackground gradientColors={STOCK_NOISE_RAINBOW} noiseIntensity={0.22} fullWidth>
-                      <button className="noise-bg-inner-btn" style={{ height: '42px' }}>
-                        <Play size={14} fill="#ffffff" strokeWidth={0} />
-                        <span>Play</span>
-                      </button>
-                    </NoiseBackground>
+                    <div
+                      style={{
+                        position: 'relative',
+                        width: '100%',
+                        aspectRatio: '16 / 9',
+                        borderRadius: '14px',
+                        overflow: 'hidden',
+                        backgroundColor: '#161616',
+                      }}
+                    >
+                      <img
+                        src="/previews/henzia_cover.jpg"
+                        alt="HENZIA — Vice Coast Open World"
+                        style={{
+                          width: '100%',
+                          height: '100%',
+                          objectFit: 'cover',
+                          transition: 'transform 350ms ease',
+                          transform: hoveredCard === 'henzia' ? 'scale(1.03)' : 'scale(1)',
+                        }}
+                      />
+                    </div>
+
+                    <div style={{ padding: '12px 4px 4px' }}>
+                      <div style={{ fontSize: '16px', fontWeight: 600, letterSpacing: '-0.025em', color: '#ffffff' }}>
+                        HENZIA
+                      </div>
+                      <div
+                        className="tabular-nums"
+                        style={{
+                          marginTop: '4px',
+                          fontSize: '12.5px',
+                          color: '#a1a1a1',
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: '8px',
+                        }}
+                      >
+                        <span>Vice Coast · 20 km</span>
+                        <span style={{ color: '#666666' }}>·</span>
+                        <span>{henziaActivePlayers > 0 ? `${henziaActivePlayers} active` : 'Ready'}</span>
+                      </div>
+                    </div>
+
+                    <div
+                      style={{
+                        overflow: 'hidden',
+                        maxHeight: hoveredCard === 'henzia' || isMobile ? '68px' : '0px',
+                        opacity: hoveredCard === 'henzia' || isMobile ? 1 : 0,
+                        marginTop: hoveredCard === 'henzia' || isMobile ? '12px' : '0px',
+                        transition: 'max-height 220ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease, margin-top 200ms ease',
+                      }}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        openGameServers('henzia');
+                      }}
+                    >
+                      <NoiseBackground gradientColors={STOCK_NOISE_RAINBOW} noiseIntensity={0.22} fullWidth>
+                        <button className="noise-bg-inner-btn" style={{ height: '42px' }}>
+                          <Play size={14} fill="#ffffff" strokeWidth={0} />
+                          <span>Play</span>
+                        </button>
+                      </NoiseBackground>
+                    </div>
                   </div>
-                </div>
-                ) : (
+                )}
+
+                {!matchesMurderMystery && !matchesHenzia && (
                   <div style={{ fontSize: '13.5px', color: '#666666', padding: '16px 0' }}>
                     No experiences match &ldquo;{searchQuery}&rdquo;.
                   </div>
@@ -520,8 +637,8 @@ export function HomeAndServers() {
               >
                 <div style={{ position: 'relative', height: '240px', width: '100%' }}>
                   <img
-                    src="/previews/preview_conference.jpg"
-                    alt="Floor 24 Conference"
+                    src={isHenziaSelected ? '/previews/henzia_cover.jpg' : '/previews/preview_conference.jpg'}
+                    alt={isHenziaSelected ? 'HENZIA Vice Coast' : 'Floor 24 Conference'}
                     style={{ width: '100%', height: '100%', objectFit: 'cover' }}
                   />
                   <div
@@ -547,7 +664,7 @@ export function HomeAndServers() {
                   >
                     <div style={{ display: 'flex', alignItems: 'center', gap: '18px' }}>
                       <img
-                        src="/previews/cover_lobby.jpg"
+                        src={isHenziaSelected ? '/previews/henzia_cover.jpg' : '/previews/cover_lobby.jpg'}
                         alt="Icon"
                         style={{
                           width: '82px',
@@ -567,10 +684,12 @@ export function HomeAndServers() {
                             color: '#ffffff',
                           }}
                         >
-                          Murder Mystery
+                          {isHenziaSelected ? 'HENZIA' : 'Murder Mystery'}
                         </h1>
                         <div style={{ fontSize: '13px', color: '#a1a1a1', marginTop: '4px' }}>
-                          By henziStudio · Floor 24 Office · {isSupabaseConfigured ? 'EU-Central Realtime' : 'Local'}
+                          {isHenziaSelected
+                            ? `By henziStudio · 20 km Vice Coast Open World · ${isSupabaseConfigured ? 'EU-Central Realtime' : 'Local'}`
+                            : `By henziStudio · Floor 24 Office · ${isSupabaseConfigured ? 'EU-Central Realtime' : 'Local'}`}
                         </div>
                       </div>
                     </div>
@@ -735,7 +854,9 @@ export function HomeAndServers() {
                         <div>
                           <div style={{ fontSize: '15px', fontWeight: 600, color: '#ffffff' }}>{srv.name}</div>
                           <div className="tabular-nums" style={{ fontSize: '12.5px', color: '#a1a1a1', marginTop: '2px' }}>
-                            Host: {srv.hostName} · Code: {srv.code} · {srv.fillWithBots ? 'Bots On' : 'PvP Only'} · {Math.round(srv.roundDuration / 60)}m
+                            {isHenziaSelected
+                              ? `Host: ${srv.hostName} · Code: ${srv.code} · Free Roam`
+                              : `Host: ${srv.hostName} · Code: ${srv.code} · ${srv.fillWithBots ? 'Bots On' : 'PvP Only'} · ${Math.round(srv.roundDuration / 60)}m`}
                           </div>
                         </div>
                       </div>
@@ -879,8 +1000,8 @@ export function HomeAndServers() {
               </div>
             </div>
 
-            {/* Max Players & Round Duration */}
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+            {/* Max Players & Round Duration (Murder Mystery only) */}
+            <div style={{ display: 'grid', gridTemplateColumns: isHenziaSelected ? '1fr' : '1fr 1fr', gap: '12px' }}>
               <div>
                 <label style={{ display: 'block', fontSize: '12px', color: '#666666', marginBottom: '6px' }}>
                   Max Players
@@ -908,61 +1029,65 @@ export function HomeAndServers() {
                 </div>
               </div>
 
-              <div>
-                <label style={{ display: 'block', fontSize: '12px', color: '#666666', marginBottom: '6px' }}>
-                  Round Time
-                </label>
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '4px', padding: '4px', borderRadius: '14px', backgroundColor: '#000000', border: '1px solid rgba(255,255,255,0.10)' }}>
-                  {[
-                    { l: '2m', v: 120 },
-                    { l: '3m', v: 180 },
-                    { l: '4m', v: 240 },
-                  ].map((o) => (
-                    <button
-                      key={o.v}
-                      onClick={() => setSrvDuration(o.v)}
-                      className="tabular-nums"
-                      style={{
-                        height: '32px',
-                        borderRadius: '10px',
-                        border: 'none',
-                        cursor: 'pointer',
-                        backgroundColor: srvDuration === o.v ? '#ffffff' : 'transparent',
-                        color: srvDuration === o.v ? '#000000' : '#a1a1a1',
-                        fontSize: '12.5px',
-                        fontWeight: 600,
-                      }}
-                    >
-                      {o.l}
-                    </button>
-                  ))}
+              {!isHenziaSelected && (
+                <div>
+                  <label style={{ display: 'block', fontSize: '12px', color: '#666666', marginBottom: '6px' }}>
+                    Round Time
+                  </label>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '4px', padding: '4px', borderRadius: '14px', backgroundColor: '#000000', border: '1px solid rgba(255,255,255,0.10)' }}>
+                    {[
+                      { l: '2m', v: 120 },
+                      { l: '3m', v: 180 },
+                      { l: '4m', v: 240 },
+                    ].map((o) => (
+                      <button
+                        key={o.v}
+                        onClick={() => setSrvDuration(o.v)}
+                        className="tabular-nums"
+                        style={{
+                          height: '32px',
+                          borderRadius: '10px',
+                          border: 'none',
+                          cursor: 'pointer',
+                          backgroundColor: srvDuration === o.v ? '#ffffff' : 'transparent',
+                          color: srvDuration === o.v ? '#000000' : '#a1a1a1',
+                          fontSize: '12.5px',
+                          fontWeight: 600,
+                        }}
+                      >
+                        {o.l}
+                      </button>
+                    ))}
+                  </div>
                 </div>
-              </div>
+              )}
             </div>
 
-            {/* AI Bots Toggle */}
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '10px 14px', borderRadius: '14px', backgroundColor: '#000000', border: '1px solid rgba(255,255,255,0.10)' }}>
-              <div>
-                <div style={{ fontSize: '13px', fontWeight: 500, color: '#ffffff' }}>Fill empty slots with AI Bots</div>
-                <div style={{ fontSize: '11.5px', color: '#666666' }}>Turn off for pure human PvP matches</div>
+            {/* AI Bots Toggle (Murder Mystery only) */}
+            {!isHenziaSelected && (
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '10px 14px', borderRadius: '14px', backgroundColor: '#000000', border: '1px solid rgba(255,255,255,0.10)' }}>
+                <div>
+                  <div style={{ fontSize: '13px', fontWeight: 500, color: '#ffffff' }}>Fill empty slots with AI Bots</div>
+                  <div style={{ fontSize: '11.5px', color: '#666666' }}>Turn off for pure human PvP matches</div>
+                </div>
+                <button
+                  onClick={() => setSrvFillBots((v) => !v)}
+                  style={{
+                    height: '28px',
+                    padding: '0 12px',
+                    borderRadius: '9999px',
+                    border: 'none',
+                    cursor: 'pointer',
+                    backgroundColor: srvFillBots ? '#ffffff' : '#242424',
+                    color: srvFillBots ? '#000000' : '#a1a1a1',
+                    fontSize: '12px',
+                    fontWeight: 600,
+                  }}
+                >
+                  {srvFillBots ? 'On' : 'Off'}
+                </button>
               </div>
-              <button
-                onClick={() => setSrvFillBots((v) => !v)}
-                style={{
-                  height: '28px',
-                  padding: '0 12px',
-                  borderRadius: '9999px',
-                  border: 'none',
-                  cursor: 'pointer',
-                  backgroundColor: srvFillBots ? '#ffffff' : '#242424',
-                  color: srvFillBots ? '#000000' : '#a1a1a1',
-                  fontSize: '12px',
-                  fontWeight: 600,
-                }}
-              >
-                {srvFillBots ? 'On' : 'Off'}
-              </button>
-            </div>
+            )}
 
             {/* Shareable Invite Link Preview */}
             <div style={{ padding: '10px 12px', borderRadius: '14px', backgroundColor: '#000000', border: '1px solid rgba(255,255,255,0.10)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>

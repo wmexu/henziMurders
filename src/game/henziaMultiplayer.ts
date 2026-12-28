@@ -1,0 +1,234 @@
+import { createClient, RealtimeChannel, SupabaseClient } from '@supabase/supabase-js';
+import { henziaRefs } from './henziaRefs';
+import { CAR_PAINTS, useHenziaStore } from './henziaStore';
+import { LobbyMember, useGameStore } from './store';
+import { advertisePublicServer } from './supabaseMultiplayer';
+import { ServerConfig } from './types';
+
+/**
+ * HENZIA Pure WebSocket Supabase Realtime Multiplayer (ZERO Postgres writes!)
+ * Integrated directly into the henziMurders platform:
+ * - Shares global Public Server Directory (`henzi_directory`) with gameId: 'henzia'
+ * - Syncs LobbyMembers / Host / OnlineCount into shared `useGameStore` for EscapeMenu People tab
+ * - 20 Hz quantized vehicle & driver Broadcast (`henzia_world:<ROOM>`)
+ */
+
+const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL as string | undefined;
+const SUPABASE_KEY = import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined;
+
+export const isHenziaSupabaseConfigured = Boolean(
+  SUPABASE_URL &&
+    SUPABASE_KEY &&
+    !SUPABASE_URL.includes('YOUR_PROJECT_REF') &&
+    !SUPABASE_KEY.includes('YOUR_SUPABASE')
+);
+
+let sbClient: SupabaseClient | null = null;
+let worldChan: RealtimeChannel | null = null;
+let pingChan: RealtimeChannel | null = null;
+let broadcastTimer: number | null = null;
+let pingTimer: number | null = null;
+let activeRoom: string | null = null;
+
+const q2 = (n: number) => Math.round(n * 100) / 100;
+
+function getClient(): SupabaseClient | null {
+  if (!isHenziaSupabaseConfigured) return null;
+  if (!sbClient) {
+    sbClient = createClient(SUPABASE_URL!, SUPABASE_KEY!, {
+      realtime: { params: { eventsPerSecond: 30 }, worker: true },
+    });
+  }
+  return sbClient;
+}
+
+export function connectHenziaRoom(server: ServerConfig) {
+  const code = (server.code || 'HENZIA-01').toUpperCase().trim();
+  if (worldChan && activeRoom === code) return;
+  disconnectHenziaRoom();
+
+  const sb = getClient();
+  const gs = useGameStore.getState();
+  if (!sb) {
+    gs.setOnlineStatus(false, 1);
+    return;
+  }
+
+  activeRoom = code;
+  const ch = sb.channel(`henzia_world:${code}`, {
+    config: {
+      broadcast: { self: false, ack: false },
+      presence: { key: gs.playerId },
+    },
+  });
+
+  const refreshRemoteIds = () => {
+    useHenziaStore.getState().setRemotePlayerIds(Array.from(henziaRefs.remoteVehicles.keys()));
+  };
+
+  ch.on('presence', { event: 'sync' }, () => {
+    const raw = ch.presenceState<LobbyMember>();
+    const members: LobbyMember[] = [];
+    for (const key of Object.keys(raw)) {
+      const entry = raw[key]?.[0];
+      if (entry) {
+        members.push({
+          id: entry.id || key,
+          name: entry.name || 'Driver',
+          accent: entry.accent || '#ffffff',
+          joinedAt: entry.joinedAt || Date.now(),
+        });
+      }
+    }
+    const st = useGameStore.getState();
+    st.setLobbyMembers(members);
+    st.setOnlineStatus(true, Math.max(1, members.length));
+    useHenziaStore.getState().setOnlineStatus(true, Math.max(1, members.length));
+
+    const updated = useGameStore.getState();
+    if (updated.hostId === updated.playerId && updated.activeServer.isPublic) {
+      void advertisePublicServer({
+        ...updated.activeServer,
+        gameId: 'henzia',
+        hostName: updated.playerName,
+        playerCount: Math.max(1, members.length),
+      });
+    }
+  });
+
+  ch.on('presence', { event: 'leave' }, ({ key }) => {
+    if (key && henziaRefs.remoteVehicles.delete(key)) {
+      refreshRemoteIds();
+    }
+  });
+
+  // 20 Hz remote vehicle & on-foot player state sync
+  ch.on('broadcast', { event: 'v' }, ({ payload }) => {
+    if (!payload || payload.i === useGameStore.getState().playerId) return;
+    const existed = henziaRefs.remoteVehicles.has(payload.i);
+    henziaRefs.remoteVehicles.set(payload.i, {
+      id: payload.i,
+      name: typeof payload.n === 'string' ? payload.n : 'Driver',
+      color: typeof payload.c === 'string' ? payload.c : '#d40d1d',
+      mode: payload.m === 1 ? 'on_foot' : 'driving',
+      x: Number(payload.x) || 0,
+      y: Number(payload.y) || 1.6,
+      z: Number(payload.z) || 0,
+      yaw: Number(payload.y0) || 0,
+      pitch: Number(payload.p) || 0,
+      roll: Number(payload.r) || 0,
+      speed: Number(payload.s) || 0,
+      steer: Number(payload.st) || 0,
+      wheelSpin: Number(payload.w) || 0,
+      braking: Boolean(payload.b),
+      lights: Boolean(payload.l),
+      crouching: Boolean(payload.cr),
+      lastSeen: performance.now(),
+    });
+    if (!existed) refreshRemoteIds();
+  });
+
+  // Pure WebSocket RTT Ping
+  const pCh = sb.channel(`henzia_ping:${gs.playerId}`, {
+    config: { broadcast: { self: false, ack: true } },
+  });
+  pingChan = pCh;
+  pCh.subscribe((status) => {
+    if (status === 'SUBSCRIBED') {
+      const doPing = async () => {
+        if (!pingChan) return;
+        const t0 = performance.now();
+        try {
+          const res = await pingChan.send({ type: 'broadcast', event: 'p', payload: {} });
+          if (res === 'ok') {
+            const ms = Math.max(1, Math.round(performance.now() - t0));
+            useGameStore.getState().setPingMs(ms);
+            useHenziaStore.getState().setPingMs(ms);
+          }
+        } catch {
+          // ignore transient reconnect
+        }
+      };
+      void doPing();
+      pingTimer = window.setInterval(doPing, 4500);
+    }
+  });
+
+  ch.subscribe(async (status) => {
+    if (status === 'SUBSCRIBED') {
+      const cur = useGameStore.getState();
+      await ch.track({
+        id: cur.playerId,
+        name: cur.playerName,
+        accent: cur.playerAccent,
+        joinedAt: cur.playerJoinedAt,
+      });
+      cur.setOnlineStatus(true, Math.max(1, cur.lobbyMembers.length));
+
+      broadcastTimer = window.setInterval(() => {
+        const g = useGameStore.getState();
+        if (g.screen !== 'in_server' || g.activeServer.gameId !== 'henzia') return;
+        const hz = useHenziaStore.getState();
+        const paint = CAR_PAINTS.find((p) => p.id === hz.carPaintId) ?? CAR_PAINTS[0];
+        const pos = hz.mode === 'driving' ? henziaRefs.carPos : henziaRefs.footPos;
+        ch.send({
+          type: 'broadcast',
+          event: 'v',
+          payload: {
+            i: g.playerId,
+            n: g.playerName,
+            c: paint.hex,
+            m: hz.mode === 'on_foot' ? 1 : 0,
+            x: q2(pos.x),
+            y: q2(pos.y),
+            z: q2(pos.z),
+            y0: q2(hz.mode === 'driving' ? henziaRefs.carYaw : henziaRefs.footYaw),
+            p: q2(henziaRefs.carPitch),
+            r: q2(henziaRefs.carRoll),
+            s: q2(hz.mode === 'driving' ? henziaRefs.speedMs : henziaRefs.footSpeed),
+            st: q2(henziaRefs.steerAngle),
+            w: q2(henziaRefs.wheelSpin),
+            b: henziaRefs.braking ? 1 : 0,
+            l: hz.headlightsOn ? 1 : 0,
+            cr: g.playerCrouching ? 1 : 0,
+          },
+        });
+
+        const now = performance.now();
+        let pruned = false;
+        for (const [rid, rv] of henziaRefs.remoteVehicles.entries()) {
+          if (now - rv.lastSeen > 10000) {
+            henziaRefs.remoteVehicles.delete(rid);
+            pruned = true;
+          }
+        }
+        if (pruned) refreshRemoteIds();
+      }, 50);
+    }
+  });
+
+  worldChan = ch;
+}
+
+export function disconnectHenziaRoom() {
+  if (broadcastTimer !== null) {
+    window.clearInterval(broadcastTimer);
+    broadcastTimer = null;
+  }
+  if (pingTimer !== null) {
+    window.clearInterval(pingTimer);
+    pingTimer = null;
+  }
+  if (worldChan) {
+    worldChan.unsubscribe();
+    worldChan = null;
+  }
+  if (pingChan) {
+    pingChan.unsubscribe();
+    pingChan = null;
+  }
+  activeRoom = null;
+  henziaRefs.remoteVehicles.clear();
+  useHenziaStore.getState().setRemotePlayerIds([]);
+  void advertisePublicServer(null);
+}

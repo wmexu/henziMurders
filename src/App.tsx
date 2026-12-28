@@ -1,11 +1,14 @@
 import { lazy, Suspense, useEffect } from 'react';
 import { HomeAndServers } from './components/HomeAndServers';
 import { disconnectRoom } from './game/supabaseMultiplayer';
+import { disconnectHenziaRoom } from './game/henziaMultiplayer';
+import { henziaAudio } from './game/henziaAudio';
 import { useGameStore } from './game/store';
 
-// Code-split the entire 3D Engine (Three.js + R3F + Rapier + Postprocessing)
+// Code-split BOTH 3D Engines (Murder Mystery Office + HENZIA 20km Open World)
 // so Home Page & Server Browser load instantaneously with ZERO 3D download!
 const GameScene = lazy(() => import('./components/GameScene'));
+const HenziaScene = lazy(() => import('./components/henzia/HenziaScene'));
 
 function ChunkLoadingFallback() {
   const activeServer = useGameStore((s) => s.activeServer);
@@ -37,9 +40,14 @@ function ChunkLoadingFallback() {
 
 export function App() {
   const screen = useGameStore((s) => s.screen);
+  const activeGame = useGameStore((s) => s.activeServer.gameId);
 
   useEffect(() => {
-    return () => disconnectRoom();
+    return () => {
+      disconnectRoom();
+      disconnectHenziaRoom();
+      henziaAudio.stop();
+    };
   }, []);
 
   if (screen !== 'in_server') {
@@ -48,7 +56,7 @@ export function App() {
 
   return (
     <Suspense fallback={<ChunkLoadingFallback />}>
-      <GameScene />
+      {activeGame === 'henzia' ? <HenziaScene /> : <GameScene />}
     </Suspense>
   );
 }
