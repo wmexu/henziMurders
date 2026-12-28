@@ -249,18 +249,20 @@ export const HenziaSupercar = forwardRef<SupercarHandle, HenziaSupercarProps>(fu
         }
         rig.headlightMat.emissiveIntensity = lightsOn ? 6.2 : 0.25;
 
-        if (isHero) {
-          const spotInt = lightsOn ? 460 : 0;
-          if (headlightLRef.current) headlightLRef.current.intensity = spotInt;
-          if (headlightRRef.current) headlightRRef.current.intensity = spotInt;
-          if (nitroFlameRef.current) {
-            nitroFlameRef.current.visible = nitroActive;
-            if (nitroActive) {
-              const pulse = 0.85 + Math.random() * 0.45;
-              nitroFlameRef.current.scale.set(1, 1, pulse);
-            }
-          }
+    const nearH = 0.04;
+    if (isHero) {
+      const spotInt = lightsOn ? 44 : 0;
+      if (headlightLRef.current) headlightLRef.current.intensity = spotInt;
+      if (headlightRRef.current) headlightRRef.current.intensity = spotInt;
+      if (nitroFlameRef.current) {
+        nitroFlameRef.current.visible = nitroActive;
+        if (nitroActive) {
+          const pulse = 0.85 + Math.random() * 0.45;
+          nitroFlameRef.current.scale.set(1, 1, pulse);
         }
+      }
+      void nearH;
+    }
       },
     }),
     [rig, isHero]
@@ -294,24 +296,24 @@ export const HenziaSupercar = forwardRef<SupercarHandle, HenziaSupercarProps>(fu
             ref={headlightLRef}
             position={[-0.72, 0.72, -2.05]}
             angle={0.62}
-            penumbra={0.55}
-            distance={95}
-            decay={1.25}
-            intensity={460}
-            color="#eaf4ff"
+            penumbra={0.85}
+            distance={76}
+            decay={1.55}
+            intensity={44}
+            color="#ffeed8"
           />
           <spotLight
             ref={headlightRRef}
             position={[0.72, 0.72, -2.05]}
             angle={0.62}
-            penumbra={0.55}
-            distance={95}
-            decay={1.25}
-            intensity={460}
-            color="#eaf4ff"
+            penumbra={0.85}
+            distance={76}
+            decay={1.55}
+            intensity={44}
+            color="#ffeed8"
           />
-          <object3D ref={targetLRef} position={[-1.6, -0.35, -34]} />
-          <object3D ref={targetRRef} position={[1.6, -0.35, -34]} />
+          <object3D ref={targetLRef} position={[-1.8, -0.55, -42]} />
+          <object3D ref={targetRRef} position={[1.8, -0.55, -42]} />
 
           <group ref={nitroFlameRef} position={[0, 0.34, 2.26]} visible={false}>
             {[-0.12, 0, 0.12].map((ex, i) => (

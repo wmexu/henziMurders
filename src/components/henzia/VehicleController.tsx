@@ -12,8 +12,27 @@ import {
   HERO_CAR_SPAWN,
   resolveWorldCollisions,
   sampleWorldGround,
-  sampleWorldNormal,
+  SurfaceType,
 } from '../../game/henziaWorld';
+
+/** Exact visual surface height matching rendered road ribbons, bridge deck, sidewalks & terrain */
+function sampleVisualSurface(wx: number, wz: number): { y: number; surface: SurfaceType } {
+  const g = sampleWorldGround(wx, wz);
+  const deckOffset =
+    g.surface === 'bridge'
+      ? 0.082
+      : g.surface === 'highway'
+      ? 0.076
+      : g.surface === 'road'
+      ? 0.048
+      : g.surface === 'sidewalk'
+      ? 0.012
+      : 0.020;
+  return { y: Math.max(-0.35, g.y + deckOffset), surface: g.surface };
+}
+
+// Authentic Ferrari 458 Italia 7-Speed F1-DCT Redline Speeds per Gear (9,000 RPM Redline!)
+const FERRARI_GEAR_MAX_KMH = [0, 64, 102, 145, 192, 242, 294, 352];
 import { henziaAudio } from '../../game/henziaAudio';
 import { HenziaSupercar, SupercarHandle } from './HenziaSupercar';
 import { OperativeAvatar } from '../OperativeAvatar';
@@ -117,12 +136,18 @@ export function VehicleController() {
   const smoothRollRef = useRef(0);
   const smoothNormalRef = useRef(new THREE.Vector3(0, 1, 0));
   const prevDistCheckRef = useRef(0);
+  const activeGearRef = useRef(1);
+  const shiftBlipRef = useRef(0);
 
   const tmpNormal = useMemo(() => new THREE.Vector3(), []);
   const tmpQuat = useMemo(() => new THREE.Quaternion(), []);
   const tmpAlign = useMemo(() => new THREE.Quaternion(), []);
   const upVec = useMemo(() => new THREE.Vector3(0, 1, 0), []);
   const tmpLookTarget = useMemo(() => new THREE.Vector3(), []);
+  const tmpFrontVec = useMemo(() => new THREE.Vector3(), []);
+  const tmpRightVec = useMemo(() => new THREE.Vector3(), []);
+  const tmpCarQuat = useMemo(() => new THREE.Quaternion(), []);
+  const tmpWheelLocal = useMemo(() => new THREE.Vector3(), []);
 
   // Reset car & player cleanly when clicking Respawn in EscapeMenu
   useEffect(() => {
@@ -139,12 +164,15 @@ export function VehicleController() {
     camYawRef.current = HERO_CAR_SPAWN.yaw;
     camPitchRef.current = 0.14;
     smoothCamBaseY.current = HERO_CAR_SPAWN.y;
+    activeGearRef.current = 1;
+    shiftBlipRef.current = 0;
     useHenziaStore.getState().setMode('driving');
   }, [respawnNonce]);
 
-  // Clear stuck inputs when EscapeMenu opens
+  // Clear stuck inputs when EscapeMenu or World Map opens
+  const worldMapOpen = useHenziaStore((s) => s.worldMapOpen);
   useEffect(() => {
-    if (escapeMenuOpen) {
+    if (escapeMenuOpen || worldMapOpen) {
       keys.current = {};
       isDraggingLook.current = false;
       worldRefs.mobileInput.joyX = 0;
@@ -154,7 +182,10 @@ export function VehicleController() {
       henziaRefs.touchInput.steer = 0;
       henziaRefs.touchInput.handbrake = false;
     }
-  }, [escapeMenuOpen]);
+    if (escapeMenuOpen && useHenziaStore.getState().worldMapOpen) {
+      useHenziaStore.getState().setWorldMapOpen(false);
+    }
+  }, [escapeMenuOpen, worldMapOpen]);
 
   // Keyboard + henziMurders exact Pointer Lock / Escape / Free Cursor / Crouch / Vehicle toggle
   useEffect(() => {
@@ -215,6 +246,14 @@ export function VehicleController() {
         e.preventDefault();
         if (performance.now() - lastUnlockAt.current < 160) return;
 
+        // If the GTA VI expanded world map is open, Escape cleanly closes the map first!
+        if (hz.worldMapOpen) {
+          hz.setWorldMapOpen(false);
+          restoreFullscreenIfWanted();
+          safeRequestLock();
+          return;
+        }
+
         const nextOpen = !st.escapeMenuOpen;
         if (nextOpen) {
           clearAllKeys();
@@ -247,6 +286,29 @@ export function VehicleController() {
         return;
       }
 
+      // M key toggles the GTA VI Expanded 60% Full World Map!
+      if (e.code === 'KeyM') {
+        if (e.repeat) return;
+        e.preventDefault();
+        if (hz.worldMapOpen) {
+          hz.setWorldMapOpen(false);
+          restoreFullscreenIfWanted();
+          safeRequestLock();
+        } else {
+          clearAllKeys();
+          hz.setWorldMapOpen(true);
+          if (document.pointerLockElement) {
+            skipNextUnlockMenu.current = true;
+            document.exitPointerLock?.();
+          }
+        }
+        return;
+      }
+
+      if (hz.worldMapOpen) {
+        return;
+      }
+
       if (e.code === 'KeyG') {
         if (e.repeat) return;
         if (st.freeCursor) {
@@ -272,7 +334,7 @@ export function VehicleController() {
           const safeExit = resolveWorldCollisions(henziaRefs.carPos.x + leftX, henziaRefs.carPos.z + leftZ, 0.6);
           const fx = safeExit.x;
           const fz = safeExit.z;
-          const fy = Math.max(0.05, sampleWorldGround(fx, fz).y + 0.05);
+          const fy = Math.max(0.05, sampleVisualSurface(fx, fz).y);
           henziaRefs.footPos.set(fx, fy, fz);
           henziaRefs.footYaw = henziaRefs.carYaw;
           henziaRefs.footSpeed = 0;
@@ -338,7 +400,7 @@ export function VehicleController() {
       }
 
       clearAllKeys();
-      if (skipNextUnlockMenu.current || st.freeCursor) {
+      if (skipNextUnlockMenu.current || st.freeCursor || useHenziaStore.getState().worldMapOpen) {
         skipNextUnlockMenu.current = false;
         return;
       }
@@ -351,9 +413,9 @@ export function VehicleController() {
 
     const onMouseMove = (e: MouseEvent) => {
       const st = useGameStore.getState();
-      if (st.escapeMenuOpen || st.freeCursor) return;
-      const sens = 0.0006 + st.mouseSensitivity * 0.00032;
       const hz = useHenziaStore.getState();
+      if (st.escapeMenuOpen || st.freeCursor || hz.worldMapOpen) return;
+      const sens = 0.0006 + st.mouseSensitivity * 0.00032;
       const maxPitch = hz.mode === 'driving' ? 0.65 : 1.25;
       const minPitch = hz.mode === 'driving' ? -0.08 : -1.25;
 
@@ -373,7 +435,7 @@ export function VehicleController() {
 
     const onMouseDown = (e: MouseEvent) => {
       const st = useGameStore.getState();
-      if (st.escapeMenuOpen || !st.sceneReady || st.freeCursor) return;
+      if (st.escapeMenuOpen || !st.sceneReady || st.freeCursor || useHenziaStore.getState().worldMapOpen) return;
       if ((e.target as HTMLElement) !== gl.domElement) return;
       henziaAudio.unlock();
 
@@ -416,7 +478,7 @@ export function VehicleController() {
     const dt = Math.min(rawDelta, 0.05);
     const gs = useGameStore.getState();
     const hz = useHenziaStore.getState();
-    const activePlay = !gs.escapeMenuOpen && gs.sceneReady;
+    const activePlay = !gs.escapeMenuOpen && !hz.worldMapOpen && gs.sceneReady;
 
     // 1. Consume Mobile Touch Camera Drag smoothly
     const mob = worldRefs.mobileInput;
@@ -560,15 +622,83 @@ export function VehicleController() {
       }
     }
 
-    const groundAfter = sampleWorldGround(henziaRefs.carPos.x, henziaRefs.carPos.z);
-    const roadTopOffset =
-      groundAfter.surface === 'road' || groundAfter.surface === 'highway' || groundAfter.surface === 'bridge' ? 0.075 : 0.03;
-    const targetGroundY = Math.max(-0.35, groundAfter.y + roadTopOffset);
-    // Keep ride height dead-level on city pavement (no micro vertical bobbing!)
-    henziaRefs.carPos.y =
-      groundAfter.surface === 'road' || groundAfter.surface === 'sidewalk'
-        ? THREE.MathUtils.lerp(henziaRefs.carPos.y, targetGroundY, Math.min(1, dt * 14))
-        : THREE.MathUtils.lerp(henziaRefs.carPos.y, targetGroundY, Math.min(1, dt * 18));
+    // ------------------------------------------------------------------------
+    // 2B. EXACT 4-WHEEL BRIDGE / HIGHWAY / TERRAIN CONTACT SOLVER
+    //     Samples all 4 exact ferrari.glb tire coordinates (FL, FR, RL, RR) + center
+    //     so NO wheel EVER sinks below the arched Bay Bridge deck even at 345 km/h!
+    // ------------------------------------------------------------------------
+    const rightX = Math.cos(henziaRefs.carYaw);
+    const rightZ = -Math.sin(henziaRefs.carYaw);
+    const cx = henziaRefs.carPos.x;
+    const cz = henziaRefs.carPos.z;
+
+    const gCenter = sampleVisualSurface(cx, cz);
+    const gFL = sampleVisualSurface(cx + fwdX * 1.155 - rightX * 0.83, cz + fwdZ * 1.155 - rightZ * 0.83);
+    const gFR = sampleVisualSurface(cx + fwdX * 1.155 + rightX * 0.83, cz + fwdZ * 1.155 + rightZ * 0.83);
+    const gRL = sampleVisualSurface(cx - fwdX * 1.495 - rightX * 0.83, cz - fwdZ * 1.495 - rightZ * 0.83);
+    const gRR = sampleVisualSurface(cx - fwdX * 1.495 + rightX * 0.83, cz - fwdZ * 1.495 + rightZ * 0.83);
+
+    const anyBridge =
+      gCenter.surface === 'bridge' ||
+      gFL.surface === 'bridge' ||
+      gFR.surface === 'bridge' ||
+      gRL.surface === 'bridge' ||
+      gRR.surface === 'bridge';
+    const allFlatUrban =
+      !anyBridge &&
+      (gCenter.surface === 'road' || gCenter.surface === 'sidewalk') &&
+      (gFL.surface === 'road' || gFL.surface === 'sidewalk') &&
+      (gFR.surface === 'road' || gFR.surface === 'sidewalk') &&
+      (gRL.surface === 'road' || gRL.surface === 'sidewalk') &&
+      (gRR.surface === 'road' || gRR.surface === 'sidewalk');
+
+    if (allFlatUrban) {
+      tmpNormal.set(0, 1, 0);
+    } else {
+      const frontAvgY = (gFL.y + gFR.y) * 0.5;
+      const rearAvgY = (gRL.y + gRR.y) * 0.5;
+      const leftAvgY = (gFL.y + gRL.y) * 0.5;
+      const rightAvgY = (gFR.y + gRR.y) * 0.5;
+      // Exact 4-wheel contact plane vectors (cross(right, forward) = +Y up!)
+      tmpFrontVec.set(fwdX * 2.65, frontAvgY - rearAvgY, fwdZ * 2.65);
+      tmpRightVec.set(rightX * 1.66, rightAvgY - leftAvgY, rightZ * 1.66);
+      tmpNormal.crossVectors(tmpRightVec, tmpFrontVec).normalize();
+      if (tmpNormal.y < 0.25) tmpNormal.set(0, 1, 0);
+    }
+
+    // Track bridge arch slope immediately (ZERO nose-dive lag on bridge climb/descent!)
+    if (anyBridge) {
+      smoothNormalRef.current.lerp(tmpNormal, Math.min(1, dt * 32)).normalize();
+    } else {
+      smoothNormalRef.current.lerp(tmpNormal, Math.min(1, dt * 12)).normalize();
+    }
+
+    tmpAlign.setFromUnitVectors(upVec, smoothNormalRef.current);
+    tmpQuat.setFromAxisAngle(upVec, henziaRefs.carYaw);
+    tmpCarQuat.copy(tmpAlign).multiply(tmpQuat);
+
+    // Compute exact minimum carPos.y so ALL 4 rotated tires sit >= their exact bridge/road surface (0.00m penetration!)
+    let requiredY = gCenter.y;
+    const wheelContacts: Array<[number, number, number]> = [
+      [-0.83, -1.155, gFL.y],
+      [0.83, -1.155, gFR.y],
+      [-0.83, 1.495, gRL.y],
+      [0.83, 1.495, gRR.y],
+    ];
+    for (let wi = 0; wi < 4; wi++) {
+      const [lx, lz, surfY] = wheelContacts[wi];
+      tmpWheelLocal.set(lx, 0, lz).applyQuaternion(tmpCarQuat);
+      const neededCenterY = surfY - tmpWheelLocal.y;
+      if (neededCenterY > requiredY) requiredY = neededCenterY;
+    }
+
+    if (anyBridge || gCenter.surface === 'highway') {
+      // ZERO downward lag on bridge arch or rolling expressway! Tires stay 100% glued ON TOP of asphalt!
+      henziaRefs.carPos.y = requiredY;
+    } else {
+      const lerpedY = THREE.MathUtils.lerp(henziaRefs.carPos.y, requiredY, Math.min(1, dt * 16));
+      henziaRefs.carPos.y = Math.max(requiredY - 0.005, lerpedY);
+    }
 
     henziaRefs.wheelSpin -= (speed * dt) / WHEEL_RADIUS;
     henziaRefs.speedMs = speed;
@@ -577,14 +707,46 @@ export function VehicleController() {
     henziaRefs.braking = braking;
     henziaRefs.reversing = reversing;
 
+    // ------------------------------------------------------------------------
+    // 2C. AUTHENTIC FERRARI 458 ITALIA 7-SPEED F1-DCT GEARBOX & MECHANICAL RPM
+    // ------------------------------------------------------------------------
     const kmh = henziaRefs.speedKmh;
-    const gear = speed < -0.3 ? -1 : kmh < 48 ? 1 : kmh < 92 ? 2 : kmh < 142 ? 3 : kmh < 196 ? 4 : kmh < 254 ? 5 : 6;
+    let gear = activeGearRef.current;
+    if (speed < -0.35) {
+      gear = -1;
+    } else {
+      if (gear < 1) gear = 1;
+      // Upshift cleanly near 8,850 RPM redline (earlier at light throttle cruise!)
+      const upRatio = rawThrottle > 0.55 ? 0.985 : 0.72;
+      while (gear < 7 && kmh > FERRARI_GEAR_MAX_KMH[gear] * upRatio) {
+        gear++;
+      }
+      // Downshift with realistic hysteresis + Ferrari rev-match auto-blip!
+      const downRatio = braking ? 0.62 : rawThrottle > 0.65 ? 0.58 : 0.44;
+      while (gear > 1 && kmh < FERRARI_GEAR_MAX_KMH[gear - 1] * downRatio) {
+        gear--;
+        if (kmh > 26) shiftBlipRef.current = 1150;
+      }
+      if (kmh < 6) gear = 1;
+    }
+    activeGearRef.current = gear;
     henziaRefs.gear = gear;
-    const gearBounds = [0, 48, 92, 142, 196, 254, 360];
-    const gMin = gear === -1 ? 0 : gearBounds[gear - 1];
-    const gMax = gear === -1 ? 65 : gearBounds[gear];
-    const gearFrac = Math.max(0, Math.min(1, (kmh - gMin) / Math.max(1, gMax - gMin)));
-    henziaRefs.rpm = THREE.MathUtils.lerp(henziaRefs.rpm, 950 + (rawThrottle > 0 || reversing ? 1400 : 0) + gearFrac * 6200, Math.min(1, dt * 10));
+
+    shiftBlipRef.current = Math.max(0, shiftBlipRef.current - dt * 6500);
+
+    let targetRpm: number;
+    if (gear === -1) {
+      targetRpm = 1150 + (kmh / 65) * 4800 + (reversing ? 450 : 0);
+    } else {
+      const mechRpm = (kmh / FERRARI_GEAR_MAX_KMH[gear]) * 8950;
+      // Launch clutch slip below 24 km/h + drift wheelspin flare + rev-match downshift blip!
+      const clutchSlip = gear === 1 && kmh < 24 && rawThrottle > 0.1 ? (1 - kmh / 24) * rawThrottle * 2450 : 0;
+      const wheelspinFlare = driftIntensity * rawThrottle * 1150;
+      const idleFloor = 1040 + (rawThrottle > 0.05 && kmh < 2 ? rawThrottle * 2600 : 0);
+      targetRpm = Math.min(9050, Math.max(idleFloor, mechRpm + clutchSlip + wheelspinFlare + shiftBlipRef.current));
+    }
+    const rpmTrackRate = targetRpm > henziaRefs.rpm ? 14 : 9.5;
+    henziaRefs.rpm = THREE.MathUtils.lerp(henziaRefs.rpm, targetRpm, Math.min(1, dt * rpmTrackRate));
 
     // Smooth Physical Acceleration Squat (+pitch nose up) & Braking Dive (-pitch nose down) — ZERO vertical tractor bouncing!
     const accelMs2 = (speed - prevSpeedRef.current) / Math.max(dt, 0.001);
@@ -603,17 +765,8 @@ export function VehicleController() {
     henziaRefs.carRoll = smoothRollRef.current;
 
     if (carGroupRef.current) {
-      // On flat city roads/sidewalks, keep chassis normal strictly vertical (0,1,0) so curb edges NEVER bounce/tilt the car!
-      if (groundAfter.surface === 'road' || groundAfter.surface === 'sidewalk') {
-        tmpNormal.set(0, 1, 0);
-      } else {
-        sampleWorldNormal(henziaRefs.carPos.x, henziaRefs.carPos.z, tmpNormal);
-      }
-      smoothNormalRef.current.lerp(tmpNormal, Math.min(1, dt * 8)).normalize();
-      tmpAlign.setFromUnitVectors(upVec, smoothNormalRef.current);
-      tmpQuat.setFromAxisAngle(upVec, henziaRefs.carYaw);
       carGroupRef.current.position.copy(henziaRefs.carPos);
-      carGroupRef.current.quaternion.copy(tmpAlign).multiply(tmpQuat);
+      carGroupRef.current.quaternion.copy(tmpCarQuat);
     }
 
     supercarRef.current?.setTelemetry({
@@ -629,7 +782,18 @@ export function VehicleController() {
       suspensionY: 0,
     });
 
-    henziaAudio.update(henziaRefs.rpm, rawThrottle, driftIntensity, nitroActive, drivingActive);
+    const distToCar = hz.mode === 'on_foot' ? henziaRefs.footPos.distanceTo(henziaRefs.carPos) : 0;
+    henziaAudio.update(
+      henziaRefs.rpm,
+      rawThrottle,
+      driftIntensity,
+      nitroActive,
+      drivingActive,
+      gear,
+      kmh,
+      gs.escapeMenuOpen,
+      distToCar
+    );
 
     // ------------------------------------------------------------------------
     // 3. REAL ANIMATED ON-FOOT WALK / SPRINT / CROUCH / JUMP (100% henziMurders!)
@@ -682,7 +846,7 @@ export function VehicleController() {
       henziaRefs.footPos.z = fc.z;
 
       // Vertical Jump & Gravity onto continuous 20km terrain/roads/bridge!
-      const footGround = Math.max(0.04, sampleWorldGround(fc.x, fc.z).y + 0.05);
+      const footGround = Math.max(0.04, sampleVisualSurface(fc.x, fc.z).y);
       const wantJump = Boolean(k.Space || mob.jumpQueued);
       mob.jumpQueued = false;
       if (activePlay && wantJump && footGrounded.current) {

@@ -36,6 +36,7 @@ export interface LobbyMember {
   name: string;
   accent: string;
   joinedAt: number;
+  joinSeq: number;
 }
 
 export interface SyncedRoundPayload {
@@ -57,6 +58,7 @@ interface GameStore {
   // Player Profile & Settings (100% real working settings!)
   playerId: string;
   playerJoinedAt: number;
+  playerJoinSeq: number;
   playerName: string;
   playerAccent: string;
   playerAccessory: AccessoryType;
@@ -113,6 +115,8 @@ interface GameStore {
   pingMs: number | null;
   lobbyMembers: LobbyMember[];
   hostId: string;
+  hostLocked: boolean;
+  hostConfirmedAt: number;
   slotMap: Record<string, number>; // Host-authoritative join-order slot per playerId (0..11) -> 100% identical skins everywhere!
 
   operatives: Operative[];
@@ -142,7 +146,9 @@ interface GameStore {
   toggleCrouch: () => void;
   setOnlineStatus: (connected: boolean, count: number) => void;
   setPingMs: (ms: number | null) => void;
+  setPlayerJoinSeq: (seq: number) => void;
   setLobbyMembers: (members: LobbyMember[]) => void;
+  applyAuthoritativeHost: (hostId: string, incomingTenureMs?: number) => boolean;
   applyAuthoritativeSlots: (slots: Record<string, number>) => void;
 
   joinServer: (cfg: ServerConfig, isCreator?: boolean) => void;
@@ -274,6 +280,7 @@ export const useGameStore = create<GameStore>((set, get) => ({
 
   playerId: initialId,
   playerJoinedAt: initialJoinedAt,
+  playerJoinSeq: 0,
   playerName: 'Agent Max',
   playerAccent: initialAccent,
   playerAccessory: ACCESSORY_CYCLE[0],
@@ -323,8 +330,10 @@ export const useGameStore = create<GameStore>((set, get) => ({
   onlineConnected: false,
   onlineCount: 1,
   pingMs: null,
-  lobbyMembers: [{ id: initialId, name: 'Agent Max', accent: initialAccent, joinedAt: initialJoinedAt }],
+  lobbyMembers: [{ id: initialId, name: 'Agent Max', accent: initialAccent, joinedAt: initialJoinedAt, joinSeq: 1 }],
   hostId: initialId,
+  hostLocked: false,
+  hostConfirmedAt: 0,
   slotMap: { [initialId]: 0 },
 
   operatives: [],
@@ -358,15 +367,37 @@ export const useGameStore = create<GameStore>((set, get) => ({
   toggleCrouch: () => set((s) => ({ playerCrouching: !s.playerCrouching })),
   setOnlineStatus: (onlineConnected, onlineCount) => set({ onlineConnected, onlineCount }),
   setPingMs: (pingMs) => set({ pingMs }),
+  setPlayerJoinSeq: (playerJoinSeq) => set({ playerJoinSeq }),
   setLobbyMembers: (members) => {
-    const sorted = [...members].sort((a, b) => a.joinedAt - b.joinedAt || a.id.localeCompare(b.id));
+    const sorted = [...members].sort(
+      (a, b) => a.joinSeq - b.joinSeq || a.joinedAt - b.joinedAt || a.id.localeCompare(b.id)
+    );
     const state = get();
-    const hostId = sorted[0]?.id || state.playerId;
+    const activeIds = new Set(sorted.map((m) => m.id));
+
+    // STICKY FIRST-JOINER HOST RULE (clock-skew-proof!):
+    // - Once a Host is confirmed in this room (`hostLocked`), NEVER transfer Host when a new player joins!
+    // - Host ONLY transfers if the current Host has actually LEFT the room (`!activeIds.has(state.hostId)`),
+    //   passing cleanly to the next earliest remaining player (`sorted[0]`, lowest `joinSeq`).
+    let hostId: string;
+    let hostLocked = state.hostLocked;
+    let hostConfirmedAt = state.hostConfirmedAt;
+    if (sorted.length === 0) {
+      hostId = state.playerId;
+      hostLocked = false;
+      hostConfirmedAt = 0;
+    } else if (state.hostLocked && activeIds.has(state.hostId)) {
+      hostId = state.hostId;
+    } else {
+      hostId = sorted[0].id;
+      hostLocked = true;
+      hostConfirmedAt = performance.now();
+    }
+
     const isHost = hostId === state.playerId;
 
     // Build / preserve stable join-order slot assignments (Host is single source of truth!)
     const nextSlots: Record<string, number> = { ...state.slotMap };
-    const activeIds = new Set(sorted.map((m) => m.id));
     // Clean up departed players from slotMap so rejoining or new players take free slots cleanly
     for (const k of Object.keys(nextSlots)) {
       if (!activeIds.has(k)) delete nextSlots[k];
@@ -397,11 +428,41 @@ export const useGameStore = create<GameStore>((set, get) => ({
     set({
       lobbyMembers: sorted,
       hostId,
+      hostLocked,
+      hostConfirmedAt,
       slotMap: nextSlots,
       onlineCount: Math.max(1, sorted.length),
       playerAccessory: myAcc,
       operatives: updatedOps,
     });
+  },
+
+  applyAuthoritativeHost: (incomingHostId, incomingTenureMs = 0) => {
+    const state = get();
+    if (!incomingHostId || incomingHostId === state.hostId) return false;
+    const inRoom = state.lobbyMembers.some((m) => m.id === incomingHostId);
+    if (!state.hostLocked) {
+      set({ hostId: incomingHostId, hostLocked: true, hostConfirmedAt: performance.now() });
+      return true;
+    }
+    if (!inRoom) return false;
+    // If we currently believe WE are Host, ONLY yield if the other peer has genuinely been Host longer (duration is clock-skew-proof!)
+    // or if both joined simultaneously (<500ms apart) and they win deterministic tiebreak.
+    if (state.hostId === state.playerId) {
+      const myTenureMs = state.hostConfirmedAt > 0 ? performance.now() - state.hostConfirmedAt : 0;
+      const incomingClearlyOlder = incomingTenureMs > myTenureMs + 500;
+      const simultaneous = Math.abs(incomingTenureMs - myTenureMs) <= 500;
+      const existing = state.lobbyMembers.find((m) => m.id === incomingHostId);
+      const me = state.lobbyMembers.find((m) => m.id === state.playerId);
+      const tieWin =
+        simultaneous &&
+        existing &&
+        me &&
+        (existing.joinSeq < me.joinSeq || (existing.joinSeq === me.joinSeq && existing.id.localeCompare(me.id) < 0));
+      if (!incomingClearlyOlder && !tieWin) return false;
+    }
+    set({ hostId: incomingHostId, hostLocked: true, hostConfirmedAt: performance.now() });
+    return true;
   },
 
   applyAuthoritativeSlots: (slots) => {
@@ -424,12 +485,11 @@ export const useGameStore = create<GameStore>((set, get) => ({
     });
   },
 
-  joinServer: (cfg, isCreator = false) => {
+  joinServer: (cfg, _isCreator = false) => {
     soundEngine.stopAllLoops();
     const resolvedGame: GameId = cfg.gameId ?? get().selectedGame ?? 'murder_mystery';
     const normalizedCfg: ServerConfig = { ...cfg, gameId: resolvedGame };
-    // Give the actual Server Creator a clean 60s Host priority against minor PC clock skew!
-    const joinedNow = isCreator ? Date.now() - 60000 : Date.now();
+    const joinedNow = Date.now();
     const pid = get().playerId;
     set({
       screen: 'in_server',
@@ -437,6 +497,11 @@ export const useGameStore = create<GameStore>((set, get) => ({
       activeServer: normalizedCfg,
       cameraMode: resolvedGame === 'henzia' ? 'tps' : 'fps',
       playerJoinedAt: joinedNow,
+      playerJoinSeq: 0,
+      hostId: pid,
+      hostLocked: false,
+      hostConfirmedAt: 0,
+      lobbyMembers: [{ id: pid, name: get().playerName, accent: get().playerAccent, joinedAt: joinedNow, joinSeq: 1 }],
       slotMap: { [pid]: 0 },
       playerAccessory: ACCESSORY_CYCLE[0],
       roundDuration: cfg.roundDuration,
@@ -487,6 +552,10 @@ export const useGameStore = create<GameStore>((set, get) => ({
       freeCursor: false,
       wantsFullscreen: false,
       playerCrouching: false,
+      hostLocked: false,
+      hostConfirmedAt: 0,
+      playerJoinSeq: 0,
+      lobbyMembers: [],
       phase: 'waiting_host',
       operatives: [],
       weaponEquipped: false,

@@ -46,9 +46,9 @@ export function HenziaPostFX({ sunMesh }: HenziaPostFXProps) {
       )}
       <Bloom
         mipmapBlur
-        luminanceThreshold={timeOfDay === 'night' ? 0.95 : 1.38}
-        intensity={timeOfDay === 'night' ? 0.70 : 0.22}
-        radius={0.52}
+        luminanceThreshold={timeOfDay === 'night' ? 1.18 : 1.38}
+        intensity={timeOfDay === 'night' ? 0.56 : 0.22}
+        radius={0.48}
       />
       <Vignette eskil={false} offset={0.32} darkness={0.28} />
       <ToneMapping mode={ToneMappingMode.ACES_FILMIC} />

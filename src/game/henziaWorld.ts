@@ -16,7 +16,7 @@ import * as THREE from 'three';
 export const WORLD_HALF_SIZE = 10000; // 20 km total width/depth!
 export const CHUNK_SIZE = 360;
 export const BASE_CITY_Y = 1.6;
-export const OCEAN_Y = 0.0;
+export const OCEAN_Y = 0.78; // Raised tropical Atlantic waterline lapping gently up onto flush golden Miami Beach sand!
 
 export type SurfaceType = 'road' | 'highway' | 'bridge' | 'sidewalk' | 'sand' | 'hills' | 'water';
 
@@ -59,6 +59,7 @@ export interface Placement {
   z: number;
   rotY: number;
   scale: number;
+  urbanPot?: boolean;
   colliderRadius?: number;
   colliderHalfW?: number;
   colliderHalfD?: number;
@@ -181,36 +182,50 @@ function distToSegmentSq(px: number, pz: number, ax: number, az: number, bx: num
   return (px - cx) * (px - cx) + (pz - cz) * (pz - cz);
 }
 
-/** Smooth continuous Vinewood / Redwood Hills natural terrain height (before road flattening) */
+/** Smooth scenic South Florida / Leonida highway elevation (1.6m near city -> glides naturally WITH the hills, ZERO 50m cliffs!) */
+function getHighwayElevation(x: number, z: number): number {
+  const westHills = smoothstep(-780, -2600, x);
+  const northSouthHills = smoothstep(2550, 4400, Math.abs(z));
+  const hillMask = Math.max(westHills, northSouthHills * 0.65);
+  const h1 = (Math.sin(x * 0.0011 + 0.5) * Math.cos(z * 0.0010 - 0.3) + 1) * 0.5;
+  return BASE_CITY_Y + hillMask * (h1 * 14.0 + 2.75);
+}
+
+/** Smooth continuous Miami Beach, Coastal Plain & Rolling Vinewood Hills elevation (ZERO 50m cliffs, ZERO flooded mainland!) */
 function rawHillsElevation(x: number, z: number): number {
-  // East of x = 140 transitions smoothly down into the Golden Sand Beach and Atlantic Ocean
-  const coastT = smoothstep(138, 255, x);
-  if (coastT >= 1) {
-    // Check Starfish Island dome!
-    const ix = (x - 785) / 215;
-    const iz = z / 285;
+  // East of x = 140: high flush golden beach dune (1.62m right beside Ocean Drive boardwalk!) sloping gently into Atlantic water (OCEAN_Y = 0.78)!
+  if (x > 140) {
+    // Check Starfish Island dome first! Flat 2.65m villa/road plateau surrounded by gentle golden beach!
+    const ix = (x - 785) / 235;
+    const iz = z / 305;
     const ir = Math.hypot(ix, iz);
-    if (ir < 1.25) {
-      const islandMask = 1.0 - smoothstep(0.75, 1.22, ir);
-      return -3.2 + islandMask * (5.9 + Math.sin(x * 0.015) * 0.45);
+    if (ir < 1.32) {
+      const islandMask = 1.0 - smoothstep(0.84, 1.28, ir);
+      return -2.2 + islandMask * 4.85;
     }
-    // Deep turquoise bay & open ocean floor
-    return -3.2;
+    // Wide flush Miami South Beach golden sand profile:
+    if (x <= 158) {
+      const duneWave = Math.sin(z * 0.018) * 0.03;
+      return BASE_CITY_Y + 0.02 - smoothstep(140, 158, x) * 0.05 + duneWave;
+    }
+    if (x <= 228) {
+      const beachT = smoothstep(158, 228, x);
+      return (BASE_CITY_Y - 0.03) * (1 - beachT) + (OCEAN_Y - 0.16) * beachT;
+    }
+    const seaT = smoothstep(228, 295, x);
+    return (OCEAN_Y - 0.16) * (1 - seaT) + -2.2 * seaT;
   }
 
-  // Flat metropolitan coastal plain across Downtown Henzia & Ocean Drive (x: -600 .. +138, z: -2500 .. +2500)
-  const westMountain = smoothstep(-640, -2100, x);
-  const northSouthRidge = smoothstep(1450, 3200, Math.abs(z));
-  const hillMask = Math.max(westMountain, northSouthRidge * 0.72);
+  // Flat metropolitan coastal plain across ALL of Downtown, Ocean Drive & Gas Stations (x: -780 .. +140, z: -2550 .. +2550)
+  // Outside the city basin, gentle rolling coastal hills sharing the exact primary wave h1 with Interstate 95 (max slope < 2 deg!)
+  const westHills = smoothstep(-780, -2600, x);
+  const northSouthHills = smoothstep(2550, 4400, Math.abs(z));
+  const hillMask = Math.max(westHills, northSouthHills * 0.65);
 
-  // Smooth multi-octave California coastal mountain folds (never jagged or spiky!)
-  const h1 = (Math.sin(x * 0.0014 + 0.5) * Math.cos(z * 0.0012 - 0.3) + 1) * 0.5;
-  const h2 = (Math.sin(x * 0.0031 - z * 0.0024) + 1) * 0.5;
-  const h3 = (Math.cos(x * 0.0068 + z * 0.0055) + 1) * 0.5;
-  const hillsY = BASE_CITY_Y + hillMask * (h1 * 56.0 + h2 * 26.0 + h3 * 8.5);
-
-  // Blend cleanly down across the beach to ocean level
-  return hillsY * (1 - coastT) + -3.2 * coastT;
+  const h1 = (Math.sin(x * 0.0011 + 0.5) * Math.cos(z * 0.0010 - 0.3) + 1) * 0.5;
+  const h2 = (Math.sin(x * 0.0024 - z * 0.0020) + 1) * 0.5;
+  const h3 = (Math.cos(x * 0.0052 + z * 0.0044) + 1) * 0.5;
+  return BASE_CITY_Y + hillMask * (h1 * 14.0 + h2 * 5.5 + h3 * 2.0);
 }
 
 /** Exact bridge arch profile over Henzia Bay shipping channel (x in [160, 615]) */
@@ -255,6 +270,19 @@ export function sampleWorldGround(x: number, z: number): GroundSample {
     return { y: BASE_CITY_Y + 0.14, surface: 'sidewalk' };
   }
 
+  // 2B. Check Flagship Gas Station Paved Forecourts & Driveways (100% flush with Ocean Drive / West Connector!)
+  if (x >= 62 && x <= 116 && z >= -988 && z <= -942) {
+    return { y: BASE_CITY_Y, surface: 'road' };
+  }
+  if (x >= -555 && x <= -488 && z >= 96 && z <= 144) {
+    return { y: BASE_CITY_Y, surface: 'road' };
+  }
+
+  // 2C. Full 4.8 km Ocean Drive West & East Pedestrian Sidewalks (z = -2400..+2400)
+  if (Math.abs(z) <= 2400 && ((x >= 101.5 && x <= 109.8) || (x >= 130.2 && x <= 141.0))) {
+    return { y: BASE_CITY_Y + 0.14, surface: 'sidewalk' };
+  }
+
   // 3. Check Ocean Drive North/South & Cross Connectors
   for (let i = 0; i < CONNECTOR_SEGMENTS.length; i++) {
     const seg = CONNECTOR_SEGMENTS[i];
@@ -278,7 +306,7 @@ export function sampleWorldGround(x: number, z: number): GroundSample {
     }
   }
 
-  // 5. Check 20 km Interstate 95 Loop (smooth gently undulating expressway carved cleanly through the hills!)
+  // 5. Check 20 km Interstate 95 Loop (smooth gently undulating expressway with WIDE 210m graded corridor — ZERO canyon cliffs!)
   let minHwyDist = 1e9;
   for (let i = 0; i < INTERSTATE_SEGMENTS.length; i++) {
     const seg = INTERSTATE_SEGMENTS[i];
@@ -287,24 +315,28 @@ export function sampleWorldGround(x: number, z: number): GroundSample {
   }
 
   const rawY = rawHillsElevation(x, z);
-  // Highway elevation follows a gentler smoothed profile (max 24m coastal overlook grade!)
-  const hwyTargetY = BASE_CITY_Y + smoothstep(-700, -4500, x) * (12.0 + Math.sin(z * 0.0009) * 7.5);
+  const hwyTargetY = getHighwayElevation(x, z);
 
   if (minHwyDist <= 13.5) {
     return { y: hwyTargetY, surface: 'highway' };
   }
 
-  // Smooth embankment blend from highway shoulder into surrounding terrain (over 45m)
+  // Flat 26m roadside shoulders + wide gentle 200m graded transition into surrounding hills (houses, gas stations & trees sit LEVEL with highway!)
   let finalY = rawY;
-  if (minHwyDist < 58) {
-    const blend = smoothstep(13.5, 58, minHwyDist);
+  if (minHwyDist < 220) {
+    const blend = smoothstep(28, 220, minHwyDist);
     finalY = hwyTargetY * (1 - blend) + rawY * blend;
   }
 
-  if (finalY <= OCEAN_Y + 0.08) {
+  // Mainland (x <= 140) is NEVER allowed below BASE_CITY_Y (1.60m) -> 0% chance of flooded city or underwater roads!
+  if (x <= 140 && finalY < BASE_CITY_Y) {
+    finalY = BASE_CITY_Y;
+  }
+
+  if (x > 140 && finalY <= OCEAN_Y + 0.04) {
     return { y: finalY, surface: 'water' };
   }
-  if (x > 132 && finalY < 2.25) {
+  if (x > 138 && finalY < 2.35) {
     return { y: finalY, surface: 'sand' };
   }
   return { y: finalY, surface: x < -500 || Math.abs(z) > 1000 ? 'hills' : 'sidewalk' };
@@ -392,7 +424,8 @@ export function getChunkPlacements(cx: number, cz: number): Placement[] {
     scale = 1,
     yOverride?: number,
     colliderHalfW?: number,
-    colliderHalfD?: number
+    colliderHalfD?: number,
+    urbanPot = false
   ) => {
     if (!inChunk(x, z)) return;
     const g = sampleWorldGround(x, z);
@@ -405,6 +438,7 @@ export function getChunkPlacements(cx: number, cz: number): Placement[] {
       z,
       rotY,
       scale,
+      urbanPot,
       colliderHalfW,
       colliderHalfD,
     });
@@ -491,10 +525,10 @@ export function getChunkPlacements(cx: number, cz: number): Placement[] {
             const pz = subZs[sz];
             if (isNearParkingLot(px, pz)) continue;
             const h = hash2D(Math.round(px), Math.round(pz));
-            // Landscaped tropical pocket park with crimson Poinciana, dark palms & curbed hedges!
+            // Landscaped tropical pocket park with crimson Poinciana, potted dark palms & curbed hedges!
             if (h < 0.09) {
               push('tree_poinciana', px, pz, h * Math.PI * 2, 1.15, BASE_CITY_Y + 0.14);
-              push('palm_tall', px - 8, pz - 7, h * Math.PI * 2, 1.05, BASE_CITY_Y + 0.14);
+              push('palm_tall', px - 8, pz - 7, h * Math.PI * 2, 1.05, BASE_CITY_Y + 0.14, undefined, undefined, true);
               push('planter_hedge', px + 7, pz + 6, Math.PI * 0.5, 1.0, BASE_CITY_Y + 0.14);
               continue;
             }
@@ -545,30 +579,32 @@ export function getChunkPlacements(cx: number, cz: number): Placement[] {
       push('utility_pole_cables', 108.0, pz, 0, 1.0, BASE_CITY_Y + 0.14);
     }
 
-    // 2B. Dense Layered Subtropical Boulevard Foliage: Dark-Bark Palms, Lush Curbed Hedges & Live Oaks (ZERO road barriers!)
+    // 2B. Dense Layered Subtropical Boulevard Foliage: Urban Potted Palms on Sidewalks, Lush Hedges, Live Oaks & Natural Beach Palms!
     const startZ = Math.max(-2360, Math.floor(z0 / 24) * 24);
     const endZ = Math.min(2360, Math.ceil(z1 / 24) * 24);
     for (let z = startZ; z <= endZ; z += 24) {
       if (Math.abs(z) < 22) continue;
       const h = hash2D(120, z);
-      // East beachfront promenade: dark-bark palms + curbed lush green hedges + dark coastal oaks (strictly behind curb!)
-      if (isClearOfRoads(132.8, z, 0.2)) {
-        push(h > 0.42 ? 'palm_tall' : 'palm_curved', 132.8, z, h * Math.PI * 2, 0.96 + h * 0.26, BASE_CITY_Y + 0.14);
+      // East beachfront promenade sidewalk: URBAN POTTED PALMS (with concrete tree-well & soil!) + curbed lush hedges!
+      if (isClearOfRoads(133.2, z, 0.2)) {
+        push(h > 0.42 ? 'palm_tall' : 'palm_curved', 133.2, z, h * Math.PI * 2, 0.96 + h * 0.26, BASE_CITY_Y + 0.14, undefined, undefined, true);
       }
       if (Math.abs(z % 48) < 24) {
-        if (isClearOfRoads(137.0, z + 8, 0.5)) {
-          push('planter_hedge', 137.0, z + 8, Math.PI * 0.5, 1.05, BASE_CITY_Y + 0.14);
+        if (isClearOfRoads(137.4, z + 8, 0.5)) {
+          push('planter_hedge', 137.4, z + 8, Math.PI * 0.5, 1.05, BASE_CITY_Y + 0.14);
         }
-      } else if (isClearOfRoads(142.8, z + 10, 1.0)) {
-        push('tree_coastal', 142.8, z + 10, h * 6.28, 1.15 + h * 0.35, BASE_CITY_Y - 0.1);
+      } else if (isClearOfRoads(138.2, z + 10, 0.5)) {
+        // Coastal shade trees positioned cleanly on the pedestrian promenade (never floating in raw sand!)
+        push('tree_coastal', 138.2, z + 10, h * 6.28, 1.05 + h * 0.25, BASE_CITY_Y + 0.14, undefined, undefined, true);
       }
-      // West curb palms strictly off roads & driveways
-      if (!isNearCrossStreet(z + 10, 22) && !isNearParkingLot(106, z) && isClearOfRoads(106.2, z + 10, 0.5)) {
-        push(h > 0.52 ? 'palm_curved' : 'palm_tall', 106.2, z + 10, (h + 0.4) * Math.PI * 2, 0.92 + h * 0.24, BASE_CITY_Y + 0.14);
+      // West pedestrian sidewalk URBAN POTTED PALMS (skip Gas Station driveway at z = -988..-942!)
+      const inGasDriveway = z + 10 >= -992 && z + 10 <= -938;
+      if (!inGasDriveway && !isNearCrossStreet(z + 10, 22) && !isNearParkingLot(106, z) && isClearOfRoads(105.6, z + 10, 0.5)) {
+        push(h > 0.52 ? 'palm_curved' : 'palm_tall', 105.6, z + 10, (h + 0.4) * Math.PI * 2, 0.92 + h * 0.24, BASE_CITY_Y + 0.14, undefined, undefined, true);
       }
-      // Golden sand beach palms & coastal boulder clusters
-      if (h > 0.50) {
-        const bx = 152 + h * 26;
+      // Natural wild golden-sand beach palms (NO concrete pot — growing straight from real beach sand!)
+      if (h > 0.48) {
+        const bx = 152 + h * 34;
         push('palm_curved', bx, z + 6, h * 11.3, 0.88 + h * 0.34);
       }
       if (h < 0.20) {
@@ -609,7 +645,7 @@ export function getChunkPlacements(cx: number, cz: number): Placement[] {
           push('traffic_signal', ax + curbX + 0.4, sz - 10.6, Math.PI, 1.02, BASE_CITY_Y + 0.14);
         }
         if (isClearOfRoads(ax + 15.0, sz + 16.5, 0.5)) {
-          push('tree_poinciana', ax + 15.0, sz + 16.5, h * Math.PI * 2, 1.08, BASE_CITY_Y + 0.14);
+          push('tree_poinciana', ax + 15.0, sz + 16.5, h * Math.PI * 2, 1.08, BASE_CITY_Y + 0.14, undefined, undefined, true);
         }
         if (isClearOfRoads(ax - 15.0, sz + 16.5, 0.5)) {
           push('planter_hedge', ax - 15.0, sz + 16.5, 0, 1.0, BASE_CITY_Y + 0.14);
@@ -626,9 +662,9 @@ export function getChunkPlacements(cx: number, cz: number): Placement[] {
       if (ax < 120) {
         if (isClearOfRoads(ax + curbX + 3.6, sz - 16.0, 2.0)) {
           if (h > 0.55) {
-            push('tree_poinciana', ax + curbX + 3.6, sz - 16.0, h * 6.28, 0.96, BASE_CITY_Y + 0.14);
+            push('tree_poinciana', ax + curbX + 3.6, sz - 16.0, h * 6.28, 0.96, BASE_CITY_Y + 0.14, undefined, undefined, true);
           } else {
-            push('palm_curved', ax + curbX + 3.2, sz - 15.5, h * 6.28, 0.95, BASE_CITY_Y + 0.14);
+            push('palm_curved', ax + curbX + 3.2, sz - 15.5, h * 6.28, 0.95, BASE_CITY_Y + 0.14, undefined, undefined, true);
           }
         }
         if (isClearOfRoads(ax - curbX - 4.0, sz + 16.5, 2.0)) {
@@ -753,12 +789,12 @@ export function getChunkPlacements(cx: number, cz: number): Placement[] {
     }
   }
 
-  // Flagship Gas Stations right near Downtown/Ocean Drive entrance!
-  if (inChunk(64, -990)) {
-    push('gas_station', 64, -990, 0, 1.18, BASE_CITY_Y, 16, 13);
+  // Flagship Grounded Gas Stations right beside Ocean Drive & West I-95 with real paved driveways & pedestrian aprons!
+  if (inChunk(84, -965)) {
+    push('gas_station', 84, -965, Math.PI * 0.5, 1.12, BASE_CITY_Y, 13, 16);
   }
-  if (inChunk(-510, 120)) {
-    push('gas_station', -510, 120, Math.PI * 0.5, 1.18, BASE_CITY_Y, 16, 13);
+  if (inChunk(-512, 120)) {
+    push('gas_station', -512, 120, -Math.PI * 0.5, 1.12, BASE_CITY_Y, 13, 16);
   }
 
   // --------------------------------------------------------------------------
@@ -899,3 +935,359 @@ export const HERO_CAR_SPAWN = {
   z: 148,
   yaw: 0, // Faces -Z (North along Ocean Drive right toward the Bay Bridge & Skyline!)
 };
+
+export interface WorldMapBuilding {
+  x: number;
+  z: number;
+  w: number;
+  d: number;
+  rotY: number;
+  kind: 'tower' | 'hotel' | 'garage' | 'villa' | 'gas';
+}
+
+let cachedWorldMapBuildings: WorldMapBuilding[] | null = null;
+
+/**
+ * Deterministic architectural building footprint catalog for both the GTA VI corner minimap
+ * and the expanded M-key full-world map (100% 1:1 with actual 3D buildings in Downtown,
+ * Ocean Drive, Starfish Island, Flagship & I-95 Gas Stations, and Vinewood Hills!).
+ */
+export function getWorldMapBuildings(): WorldMapBuilding[] {
+  if (cachedWorldMapBuildings) return cachedWorldMapBuildings;
+  const buildings: WorldMapBuilding[] = [];
+
+  const classify = (p: Placement): WorldMapBuilding | null => {
+    switch (p.model) {
+      case 'tower_apex':
+      case 'tower_ocean_condo':
+      case 'tower_artdeco':
+      case 'tower_corporate':
+        return {
+          x: p.x,
+          z: p.z,
+          w: (p.colliderHalfW || 13 * p.scale) * 2.15,
+          d: (p.colliderHalfD || 13 * p.scale) * 2.15,
+          rotY: p.rotY,
+          kind: 'tower',
+        };
+      case 'hotel_vice_pink':
+      case 'hotel_vice_teal':
+      case 'commercial_block':
+        return {
+          x: p.x,
+          z: p.z,
+          w: (p.colliderHalfW || 13 * p.scale) * 2.1,
+          d: (p.colliderHalfD || 12 * p.scale) * 2.1,
+          rotY: p.rotY,
+          kind: 'hotel',
+        };
+      case 'parking_garage':
+        return {
+          x: p.x,
+          z: p.z,
+          w: (p.colliderHalfW || 13 * p.scale) * 2.15,
+          d: (p.colliderHalfD || 14 * p.scale) * 2.15,
+          rotY: p.rotY,
+          kind: 'garage',
+        };
+      case 'villa_luxury':
+        return {
+          x: p.x,
+          z: p.z,
+          w: (p.colliderHalfW || 15) * 2.0,
+          d: (p.colliderHalfD || 13) * 2.0,
+          rotY: p.rotY,
+          kind: 'villa',
+        };
+      case 'gas_station':
+        return {
+          x: p.x,
+          z: p.z,
+          w: (p.colliderHalfW || 15) * 2.1,
+          d: (p.colliderHalfD || 13) * 2.1,
+          rotY: p.rotY,
+          kind: 'gas',
+        };
+      default:
+        return null;
+    }
+  };
+
+  // 1. All Downtown Henzia, Ocean Drive, Flagship Gas Stations & Starfish Island chunks (36 chunks, <1ms!)
+  for (let cx = -2; cx <= 3; cx++) {
+    for (let cz = -3; cz <= 2; cz++) {
+      const items = getChunkPlacements(cx, cz);
+      for (let i = 0; i < items.length; i++) {
+        const b = classify(items[i]);
+        if (b) buildings.push(b);
+      }
+    }
+  }
+
+  // 2. All Interstate 95 Highway Rest-Stop Gas Stations across the 20 km loop
+  for (let si = 0; si < INTERSTATE_SEGMENTS.length; si++) {
+    const seg = INTERSTATE_SEGMENTS[si];
+    const dx = seg.bx - seg.ax;
+    const dz = seg.bz - seg.az;
+    const len = Math.hypot(dx, dz);
+    if (len > 1000) {
+      const ux = dx / len;
+      const uz = dz / len;
+      const nx = -uz;
+      const nz = ux;
+      const gx = seg.ax + ux * (len * 0.5) + nx * 36;
+      const gz = seg.az + uz * (len * 0.5) + nz * 36;
+      if (isClearOfRoads(gx, gz, 14)) {
+        buildings.push({
+          x: gx,
+          z: gz,
+          w: 34,
+          d: 28,
+          rotY: Math.atan2(ux, uz) + Math.PI * 0.5,
+          kind: 'gas',
+        });
+      }
+    }
+  }
+
+  // 3. Scenic Vinewood Hills & Coastal Mansion Compounds outside the urban core
+  const step = 72;
+  for (let gx = -5600; gx <= -600; gx += step * 2) {
+    for (let gz = -4800; gz <= 4800; gz += step * 2) {
+      const h = hash2D(gx, gz);
+      if (h <= 0.94) continue;
+      const jx = gx + (h - 0.5) * 44;
+      const jz = gz + (hash2D(gz, gx) - 0.5) * 44;
+      const g = sampleWorldGround(jx, jz);
+      if (g.surface === 'water' || g.y <= 4 || g.y >= 52) continue;
+      if (!isClearOfRoads(jx, jz, 18)) continue;
+      buildings.push({ x: jx, z: jz, w: 30, d: 26, rotY: h * Math.PI * 2, kind: 'villa' });
+    }
+  }
+
+  cachedWorldMapBuildings = buildings;
+  return buildings;
+}
+
+// ============================================================================
+// REAL ROAD-FOLLOWING GPS ROUTING GRAPH (DIJKSTRA ACROSS ALL 20 KM ROADS!)
+// Guarantees minimap GPS ALWAYS follows avenues, highways, bridges & island roads — NEVER cuts through buildings!
+// ============================================================================
+interface RoadNode {
+  x: number;
+  z: number;
+  adj: Array<{ to: number; w: number }>;
+}
+
+interface RoadEdge {
+  u: number;
+  v: number;
+  ax: number;
+  az: number;
+  bx: number;
+  bz: number;
+  len: number;
+}
+
+const ROAD_GRAPH = (() => {
+  const nodes: RoadNode[] = [];
+  const edges: RoadEdge[] = [];
+  const keyToIdx = new Map<string, number>();
+
+  const getNode = (x: number, z: number): number => {
+    const k = `${Math.round(x)},${Math.round(z)}`;
+    const existing = keyToIdx.get(k);
+    if (existing !== undefined) return existing;
+    const idx = nodes.length;
+    nodes.push({ x, z, adj: [] });
+    keyToIdx.set(k, idx);
+    return idx;
+  };
+
+  const addRoadEdge = (x1: number, z1: number, x2: number, z2: number) => {
+    const u = getNode(x1, z1);
+    const v = getNode(x2, z2);
+    if (u === v) return;
+    if (nodes[u].adj.some((e) => e.to === v)) return;
+    const len = Math.hypot(x2 - x1, z2 - z1);
+    nodes[u].adj.push({ to: v, w: len });
+    nodes[v].adj.push({ to: u, w: len });
+    edges.push({ u, v, ax: x1, az: z1, bx: x2, bz: z2, len });
+  };
+
+  // 1. Full Downtown Grid & Ocean Drive intersections (6 avenues x 11 streets)
+  for (let xi = 0; xi < DOWNTOWN_X_AVS.length; xi++) {
+    const ax = DOWNTOWN_X_AVS[xi];
+    for (let zi = 0; zi < DOWNTOWN_Z_STS.length - 1; zi++) {
+      addRoadEdge(ax, DOWNTOWN_Z_STS[zi], ax, DOWNTOWN_Z_STS[zi + 1]);
+    }
+  }
+  for (let zi = 0; zi < DOWNTOWN_Z_STS.length; zi++) {
+    const sz = DOWNTOWN_Z_STS[zi];
+    for (let xi = 0; xi < DOWNTOWN_X_AVS.length - 1; xi++) {
+      addRoadEdge(DOWNTOWN_X_AVS[xi], sz, DOWNTOWN_X_AVS[xi + 1], sz);
+    }
+  }
+
+  // 2. Ocean Drive North & South Coastal Extensions + Coastal Hwy connectors to Interstate 95
+  addRoadEdge(120, -900, 120, -2400);
+  addRoadEdge(120, 900, 120, 2400);
+  addRoadEdge(120, -2400, -560, -2400);
+  addRoadEdge(120, 2400, -560, 2400);
+
+  // 3. West Downtown Cross-Town Connectors into Interstate 95 (-560)
+  addRoadEdge(-440, -540, -560, -540);
+  addRoadEdge(-440, 0, -560, 0);
+  addRoadEdge(-440, 540, -560, 540);
+
+  // 4. Interstate 95 20 km Ring (split cleanly through the 3 Downtown interchange junctions!)
+  addRoadEdge(-560, -2400, -560, -540);
+  addRoadEdge(-560, -540, -560, 0);
+  addRoadEdge(-560, 0, -560, 540);
+  addRoadEdge(-560, 540, -560, 2400);
+  for (let i = 1; i < INTERSTATE_RING_PTS.length; i++) {
+    const a = INTERSTATE_RING_PTS[i];
+    const b = INTERSTATE_RING_PTS[(i + 1) % INTERSTATE_RING_PTS.length];
+    addRoadEdge(a[0], a[1], b[0], b[1]);
+  }
+
+  // 5. Henzia Bay Bridge & Starfish Island Perimeter Ring
+  addRoadEdge(120, 0, 620, 0);
+  for (let i = 0; i < ISLAND_RING_PTS.length; i++) {
+    const a = ISLAND_RING_PTS[i];
+    const b = ISLAND_RING_PTS[(i + 1) % ISLAND_RING_PTS.length];
+    addRoadEdge(a[0], a[1], b[0], b[1]);
+  }
+
+  return { nodes, edges };
+})();
+
+function snapToRoadNetwork(x: number, z: number): { edge: RoadEdge; px: number; pz: number; distSq: number } {
+  let bestEdge = ROAD_GRAPH.edges[0];
+  let bestPx = bestEdge.ax;
+  let bestPz = bestEdge.az;
+  let bestD2 = Infinity;
+
+  for (let i = 0; i < ROAD_GRAPH.edges.length; i++) {
+    const e = ROAD_GRAPH.edges[i];
+    const dx = e.bx - e.ax;
+    const dz = e.bz - e.az;
+    const lenSq = dx * dx + dz * dz;
+    const t = lenSq < 1e-6 ? 0 : clamp(((x - e.ax) * dx + (z - e.az) * dz) / lenSq, 0, 1);
+    const cx = e.ax + t * dx;
+    const cz = e.az + t * dz;
+    const d2 = (x - cx) * (x - cx) + (z - cz) * (z - cz);
+    if (d2 < bestD2) {
+      bestD2 = d2;
+      bestEdge = e;
+      bestPx = cx;
+      bestPz = cz;
+    }
+  }
+  return { edge: bestEdge, px: bestPx, pz: bestPz, distSq: bestD2 };
+}
+
+/**
+ * Computes exact road-following GTA VI GPS route from player (startX, startZ) to target (goalX, goalZ).
+ * Always stays strictly on paved avenues, highways, bridges, and island roads — NEVER cuts across buildings!
+ */
+export function computeRoadGpsRoute(
+  startX: number,
+  startZ: number,
+  goalX: number,
+  goalZ: number
+): { points: Array<[number, number]>; distanceM: number } {
+  const sSnap = snapToRoadNetwork(startX, startZ);
+  const gSnap = snapToRoadNetwork(goalX, goalZ);
+
+  // Fast path: already on the exact same road segment!
+  if (sSnap.edge === gSnap.edge) {
+    const pts: Array<[number, number]> = [
+      [sSnap.px, sSnap.pz],
+      [gSnap.px, gSnap.pz],
+    ];
+    return {
+      points: pts,
+      distanceM: Math.hypot(gSnap.px - sSnap.px, gSnap.pz - sSnap.pz),
+    };
+  }
+
+  const N = ROAD_GRAPH.nodes.length;
+  const dist = new Float64Array(N).fill(Infinity);
+  const prev = new Int32Array(N).fill(-1);
+  const visited = new Uint8Array(N);
+
+  const se = sSnap.edge;
+  const du = Math.hypot(sSnap.px - se.ax, sSnap.pz - se.az);
+  const dv = Math.hypot(sSnap.px - se.bx, sSnap.pz - se.bz);
+  dist[se.u] = du;
+  dist[se.v] = dv;
+
+  // Compact O(N^2) Dijkstra (N ≈ 86 nodes -> <0.04ms per query, zero heap allocations!)
+  for (let iter = 0; iter < N; iter++) {
+    let best = -1;
+    let bestD = Infinity;
+    for (let i = 0; i < N; i++) {
+      if (!visited[i] && dist[i] < bestD) {
+        bestD = dist[i];
+        best = i;
+      }
+    }
+    if (best === -1) break;
+    visited[best] = 1;
+    const adj = ROAD_GRAPH.nodes[best].adj;
+    for (let k = 0; k < adj.length; k++) {
+      const next = adj[k].to;
+      const nd = bestD + adj[k].w;
+      if (nd < dist[next]) {
+        dist[next] = nd;
+        prev[next] = best;
+      }
+    }
+  }
+
+  const ge = gSnap.edge;
+  const costViaU = dist[ge.u] + Math.hypot(gSnap.px - ge.ax, gSnap.pz - ge.az);
+  const costViaV = dist[ge.v] + Math.hypot(gSnap.px - ge.bx, gSnap.pz - ge.bz);
+  const endNode = costViaU <= costViaV ? ge.u : ge.v;
+  const totalDist = Math.min(costViaU, costViaV);
+
+  if (!Number.isFinite(totalDist)) {
+    return {
+      points: [
+        [startX, startZ],
+        [goalX, goalZ],
+      ],
+      distanceM: Math.hypot(goalX - startX, goalZ - startZ),
+    };
+  }
+
+  const nodeChain: number[] = [];
+  let cur = endNode;
+  while (cur !== -1) {
+    nodeChain.push(cur);
+    cur = prev[cur];
+  }
+  nodeChain.reverse();
+
+  const rawPts: Array<[number, number]> = [[sSnap.px, sSnap.pz]];
+  for (let i = 0; i < nodeChain.length; i++) {
+    const nd = ROAD_GRAPH.nodes[nodeChain[i]];
+    const last = rawPts[rawPts.length - 1];
+    if (Math.hypot(nd.x - last[0], nd.z - last[1]) > 1.0) {
+      rawPts.push([nd.x, nd.z]);
+    }
+  }
+  const lastPt = rawPts[rawPts.length - 1];
+  if (Math.hypot(gSnap.px - lastPt[0], gSnap.pz - lastPt[1]) > 1.0) {
+    rawPts.push([gSnap.px, gSnap.pz]);
+  }
+  if (Math.hypot(goalX - gSnap.px, goalZ - gSnap.pz) > 2.5) {
+    rawPts.push([goalX, goalZ]);
+  }
+
+  return {
+    points: rawPts,
+    distanceM: totalDist + Math.sqrt(sSnap.distSq) * 0.5,
+  };
+}

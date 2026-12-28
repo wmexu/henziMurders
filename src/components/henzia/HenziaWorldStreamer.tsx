@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
-import { useFrame } from '@react-three/fiber';
+import { useFrame, useLoader } from '@react-three/fiber';
 import { useGLTF } from '@react-three/drei';
 import { CHUNK_SIZE, getChunkPlacements, ModelKey, Placement } from '../../game/henziaWorld';
 import { henziaRefs } from '../../game/henziaRefs';
@@ -162,6 +162,172 @@ function InstancedGLBGroup({
   );
 }
 
+/**
+ * GPU-Instanced Miami Urban Concrete Tree-Well Planter Pots with Dark Organic Soil (2 draw calls total!)
+ * Automatically wraps EVERY sidewalk/avenue palm & urban shade tree in a grounded concrete city planter with soil,
+ * while wild beach palms remain growing naturally out of golden beach sand!
+ */
+function UrbanPalmPlanterPots({ placements }: { placements: Placement[] }) {
+  const [curbCol, curbNor] = useLoader(THREE.TextureLoader, [
+    '/textures/henzia/concrete_curb_color.jpg',
+    '/textures/henzia/concrete_curb_normal.jpg',
+  ]);
+  const rimRef = useRef<THREE.InstancedMesh>(null);
+  const soilRef = useRef<THREE.InstancedMesh>(null);
+
+  const { rimGeo, soilGeo, rimMat, soilMat } = useMemo(() => {
+    // Stepped bevel-look square weathered concrete tree-well surround (2.26m x 2.26m, buried -0.26m down so it NEVER floats!)
+    const rGeo = new THREE.BoxGeometry(2.26, 0.56, 2.26);
+    rGeo.translate(0, 0.02, 0);
+    // Recessed rich dark organic soil/mulch bed inside the concrete surround!
+    const sGeo = new THREE.BoxGeometry(1.78, 0.14, 1.78);
+    sGeo.translate(0, 0.27, 0);
+
+    const cTex = curbCol.clone();
+    cTex.wrapS = cTex.wrapT = THREE.RepeatWrapping;
+    cTex.colorSpace = THREE.SRGBColorSpace;
+    cTex.needsUpdate = true;
+
+    const nTex = curbNor.clone();
+    nTex.wrapS = nTex.wrapT = THREE.RepeatWrapping;
+    nTex.needsUpdate = true;
+
+    // Procedural rich dark moist garden soil / bark mulch canvas texture!
+    const sc = document.createElement('canvas');
+    sc.width = 256;
+    sc.height = 256;
+    const sctx = sc.getContext('2d')!;
+    sctx.fillStyle = '#31241a';
+    sctx.fillRect(0, 0, 256, 256);
+    for (let i = 0; i < 4200; i++) {
+      const px = (Math.imul(i, 73856093) >>> 0) % 256;
+      const py = (Math.imul(i, 19349663) >>> 0) % 256;
+      const v = (i % 3 === 0 ? 64 : i % 3 === 1 ? 36 : 22);
+      sctx.fillStyle = `rgb(${v},${Math.round(v * 0.72)},${Math.round(v * 0.50)})`;
+      sctx.fillRect(px, py, 3, 2);
+    }
+    const soilTex = new THREE.CanvasTexture(sc);
+    soilTex.colorSpace = THREE.SRGBColorSpace;
+
+    return {
+      rimGeo: rGeo,
+      soilGeo: sGeo,
+      rimMat: new THREE.MeshStandardMaterial({
+        map: cTex,
+        normalMap: nTex,
+        normalScale: new THREE.Vector2(0.65, 0.65),
+        color: '#bfb9ae',
+        roughness: 0.88,
+        metalness: 0.01,
+        envMapIntensity: 0.35,
+      }),
+      soilMat: new THREE.MeshStandardMaterial({
+        map: soilTex,
+        roughness: 0.96,
+        metalness: 0.0,
+        envMapIntensity: 0.2,
+      }),
+    };
+  }, [curbCol, curbNor]);
+
+  useEffect(() => {
+    if (placements.length === 0) return;
+    const dummy = new THREE.Object3D();
+    for (let i = 0; i < placements.length; i++) {
+      const p = placements[i];
+      dummy.position.set(p.x, p.y, p.z);
+      // Align square city planters neatly with street grid!
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.setScalar(1.0);
+      dummy.updateMatrix();
+      rimRef.current?.setMatrixAt(i, dummy.matrix);
+      soilRef.current?.setMatrixAt(i, dummy.matrix);
+    }
+    if (rimRef.current) {
+      rimRef.current.count = placements.length;
+      rimRef.current.instanceMatrix.needsUpdate = true;
+    }
+    if (soilRef.current) {
+      soilRef.current.count = placements.length;
+      soilRef.current.instanceMatrix.needsUpdate = true;
+    }
+  }, [placements]);
+
+  if (placements.length === 0) return null;
+
+  return (
+    <group>
+      <instancedMesh
+        key={`urban_pot_rim_${placements.length}`}
+        ref={rimRef}
+        args={[rimGeo, rimMat, placements.length]}
+        castShadow
+        receiveShadow
+        frustumCulled={false}
+      />
+      <instancedMesh
+        key={`urban_pot_soil_${placements.length}`}
+        ref={soilRef}
+        args={[soilGeo, soilMat, placements.length]}
+        receiveShadow
+        frustumCulled={false}
+      />
+    </group>
+  );
+}
+
+/** Buried weathered-concrete foundation plinth under EVERY gas station so ZERO gas stations ever float! */
+function GasStationFoundations({ placements }: { placements: Placement[] }) {
+  const [curbCol] = useLoader(THREE.TextureLoader, ['/textures/henzia/concrete_curb_color.jpg']);
+  const ref = useRef<THREE.InstancedMesh>(null);
+  const { geo, mat } = useMemo(() => {
+    const g = new THREE.BoxGeometry(30.4, 1.85, 24.4);
+    g.translate(0, -0.84, 0);
+    const t = curbCol.clone();
+    t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    t.repeat.set(6, 2);
+    t.colorSpace = THREE.SRGBColorSpace;
+    t.needsUpdate = true;
+    return {
+      geo: g,
+      mat: new THREE.MeshStandardMaterial({
+        map: t,
+        color: '#a39e95',
+        roughness: 0.90,
+        metalness: 0.02,
+        envMapIntensity: 0.3,
+      }),
+    };
+  }, [curbCol]);
+
+  useEffect(() => {
+    if (placements.length === 0 || !ref.current) return;
+    const dummy = new THREE.Object3D();
+    for (let i = 0; i < placements.length; i++) {
+      const p = placements[i];
+      dummy.position.set(p.x, p.y, p.z);
+      dummy.rotation.set(0, p.rotY, 0);
+      dummy.scale.setScalar(p.scale);
+      dummy.updateMatrix();
+      ref.current.setMatrixAt(i, dummy.matrix);
+    }
+    ref.current.count = placements.length;
+    ref.current.instanceMatrix.needsUpdate = true;
+  }, [placements]);
+
+  if (placements.length === 0) return null;
+  return (
+    <instancedMesh
+      key={`gas_found_${placements.length}`}
+      ref={ref}
+      args={[geo, mat, placements.length]}
+      castShadow
+      receiveShadow
+      frustumCulled={false}
+    />
+  );
+}
+
 export function HenziaWorldStreamer() {
   const graphicsQuality = useGameStore((s) => s.graphicsQuality);
   const setSceneReady = useGameStore((s) => s.setSceneReady);
@@ -181,9 +347,10 @@ export function HenziaWorldStreamer() {
     }
   });
 
-  const grouped = useMemo(() => {
+  const { grouped, urbanPots } = useMemo(() => {
     const map = new Map<ModelKey, Placement[]>();
     ALL_MODEL_KEYS.forEach((k) => map.set(k, []));
+    const pots: Placement[] = [];
 
     const radius = graphicsQuality === 'balanced' ? 1 : 2;
     const seenChunks = new Set<string>();
@@ -206,6 +373,9 @@ export function HenziaWorldStreamer() {
           continue;
         }
         map.get(item.model)?.push(item);
+        if (!skylineOnly && item.urbanPot) {
+          pots.push(item);
+        }
       }
     };
 
@@ -223,8 +393,10 @@ export function HenziaWorldStreamer() {
       }
     }
 
-    return map;
+    return { grouped: map, urbanPots: pots };
   }, [chunkCoord, graphicsQuality]);
+
+  const gasStations = grouped.get('gas_station') || [];
 
   return (
     <group>
@@ -243,6 +415,8 @@ export function HenziaWorldStreamer() {
           />
         );
       })}
+      <UrbanPalmPlanterPots placements={urbanPots} />
+      <GasStationFoundations placements={gasStations} />
     </group>
   );
 }

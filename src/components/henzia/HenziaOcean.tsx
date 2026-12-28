@@ -11,8 +11,8 @@ const OCEAN_VERT = /* glsl */ `
   varying vec3 vWorldPos;
   void main() {
     vec4 wp = modelMatrix * vec4(position, 1.0);
-    // Subtle rolling ocean swell
-    wp.y += sin(wp.x * 0.045 + uTime * 1.1) * 0.14 + cos(wp.z * 0.038 - uTime * 0.85) * 0.12;
+    // Subtle rolling ocean swell (keeps shoreline gentle and natural against raised golden Miami beach!)
+    wp.y += sin(wp.x * 0.045 + uTime * 1.1) * 0.09 + cos(wp.z * 0.038 - uTime * 0.85) * 0.08;
     vWorldPos = wp.xyz;
     gl_Position = projectionMatrix * viewMatrix * wp;
   }
@@ -85,8 +85,8 @@ const OCEAN_FRAG = /* glsl */ `
     float specGlint = pow(max(dot(N, H), 0.0), 340.0) * 4.5;
     col += uSunColor * (specBroad + specGlint);
 
-    // Animated frothy coastal shoreline surf foam
-    float surfBand = 1.0 - smoothstep(0.0, 22.0, abs(vWorldPos.x - 208.0));
+    // Animated frothy coastal shoreline surf foam right along the raised golden Miami beach waterline!
+    float surfBand = 1.0 - smoothstep(0.0, 20.0, abs(vWorldPos.x - 216.0));
     float surfWave = smoothstep(0.55, 0.92, sin(vWorldPos.x * 0.35 - uTime * 2.2 + sin(vWorldPos.z * 0.06) * 2.0));
     col = mix(col, vec3(0.95, 0.97, 1.0), surfBand * surfWave * 0.45);
 
@@ -146,10 +146,11 @@ export function HenziaOcean() {
     mat.uniforms.uFogNear.value = la.fogNear;
     mat.uniforms.uFogFar.value = la.fogFar;
     if (meshRef.current) {
-      // Snap ocean grid smoothly near player X/Z while keeping wave world coordinates locked!
+      // CRITICAL: Lock Atlantic Ocean plane strictly EAST of coastline (west edge = x: 185, center = x: 6185)!
+      // Makes it 100% IMPOSSIBLE for ocean water to ever flood Downtown, Ocean Drive, Interstate 95, or inland hills!
       const snap = 100;
       meshRef.current.position.set(
-        Math.round(henziaRefs.focusPos.x / snap) * snap + 1600,
+        6185,
         OCEAN_Y,
         Math.round(henziaRefs.focusPos.z / snap) * snap
       );
@@ -157,8 +158,8 @@ export function HenziaOcean() {
   });
 
   return (
-    <mesh ref={meshRef} rotation={[-Math.PI / 2, 0, 0]} position={[1600, OCEAN_Y, 0]} receiveShadow>
-      <planeGeometry args={[12000, 12000, 96, 96]} />
+    <mesh ref={meshRef} rotation={[-Math.PI / 2, 0, 0]} position={[6185, OCEAN_Y, 0]} receiveShadow>
+      <planeGeometry args={[12000, 14000, 96, 96]} />
       <primitive object={mat} attach="material" />
     </mesh>
   );

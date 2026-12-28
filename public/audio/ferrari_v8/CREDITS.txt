@@ -1,0 +1,4 @@
+﻿Real Italian Flat-Plane V8 Engine Audio Loops (CC BY 3.0)
+Source: "Lamborghini Temerario with Novitec exhaust - engine and exhaust sound (YouTube iSInroGsLfU)" by NOVITEC, CC BY 3.0
+Wikimedia Commons: https://commons.wikimedia.org/wiki/File:Lamborghini_Temerario_with_Novitec_exhaust_-_engine_and_exhaust_sound_(YouTube_iSInroGsLfU).opus
+Processed loops & crossfade architecture adapted from justinagaudelli-eng/supercar-engine-sound (MIT License).

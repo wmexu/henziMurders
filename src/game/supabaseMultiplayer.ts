@@ -214,7 +214,13 @@ export function connectRoom(serverCfg: ServerConfig) {
     },
   });
 
-  // 1. Presence roster + automatic Host election + Public Directory player count update
+  let initialSyncSeen = false;
+  let resolveInitialSync: (() => void) | null = null;
+  const initialSyncPromise = new Promise<void>((res) => {
+    resolveInitialSync = res;
+  });
+
+  // 1. Presence roster + Sticky First-Joiner Host election (NEVER steals Host on join; ONLY transfers on Host leave!)
   channel.on('presence', { event: 'sync' }, () => {
     const raw = channel.presenceState<LobbyMember>();
     const members: LobbyMember[] = [];
@@ -225,17 +231,31 @@ export function connectRoom(serverCfg: ServerConfig) {
           id: entry.id || key,
           name: entry.name || 'Operative',
           accent: entry.accent || '#38bdf8',
-          joinedAt: entry.joinedAt || Date.now(),
+          joinedAt: typeof entry.joinedAt === 'number' ? entry.joinedAt : Date.now(),
+          joinSeq: typeof entry.joinSeq === 'number' && entry.joinSeq > 0 ? entry.joinSeq : Number.MAX_SAFE_INTEGER,
         });
       }
     }
+    if (!initialSyncSeen) {
+      initialSyncSeen = true;
+      resolveInitialSync?.();
+    }
     const st = useGameStore.getState();
-    st.setLobbyMembers(members);
-    st.setOnlineStatus(true, Math.max(1, members.length));
+    // Only commit lobby roster once there is at least 1 tracked member (prevents premature self-lock before we track!)
+    if (members.length > 0) {
+      st.setLobbyMembers(members);
+      st.setOnlineStatus(true, Math.max(1, members.length));
+    }
 
-    // If we are the Host, broadcast our authoritative slotMap to ALL guests so everyone has 100% IDENTICAL skins!
+    // If we are the confirmed Host, broadcast our authoritative host_sync + slotMap so newcomers ALWAYS respect our Host status!
     const updated = useGameStore.getState();
-    if (updated.hostId === updated.playerId) {
+    if (updated.hostLocked && updated.hostId === updated.playerId && members.some((m) => m.id === updated.playerId)) {
+      const tenureMs = updated.hostConfirmedAt > 0 ? Math.round(performance.now() - updated.hostConfirmedAt) : 0;
+      channel.send({
+        type: 'broadcast',
+        event: 'host_sync',
+        payload: { hostId: updated.playerId, tenureMs },
+      });
       channel.send({
         type: 'broadcast',
         event: 'roster',
@@ -260,6 +280,31 @@ export function connectRoom(serverCfg: ServerConfig) {
         accessory: slot !== undefined ? ACCESSORY_CYCLE[slot % ACCESSORY_CYCLE.length] : undefined,
         isBot: false,
       });
+    }
+  });
+
+  // Authoritative Host Claim Sync (prevents any late-joiner or clock-skew host takeover!)
+  channel.on('broadcast', { event: 'host_sync' }, ({ payload }) => {
+    if (typeof payload?.hostId === 'string') {
+      const yielded = useGameStore
+        .getState()
+        .applyAuthoritativeHost(payload.hostId, typeof payload.tenureMs === 'number' ? payload.tenureMs : 0);
+      // If we yielded during a simultaneous-join race, bump our presence joinSeq so future joiners see the true order
+      if (yielded) {
+        const cur = useGameStore.getState();
+        const maxSeq = cur.lobbyMembers.reduce((mx, m) => Math.max(mx, m.joinSeq < 1_000_000 ? m.joinSeq : 1), 1);
+        if (cur.playerJoinSeq <= 1 && payload.hostId !== cur.playerId) {
+          const nextSeq = maxSeq + 1;
+          cur.setPlayerJoinSeq(nextSeq);
+          void channel.track({
+            id: cur.playerId,
+            name: cur.playerName,
+            accent: cur.playerAccent,
+            joinedAt: cur.playerJoinedAt,
+            joinSeq: nextSeq,
+          });
+        }
+      }
     }
   });
 
@@ -443,12 +488,33 @@ export function connectRoom(serverCfg: ServerConfig) {
 
   channel.subscribe(async (status) => {
     if (status === 'SUBSCRIBED') {
+      // Wait briefly (max 600ms, typically ~25ms) for initial room presence_state so we assign monotonic joinSeq = max + 1!
+      await Promise.race([
+        initialSyncPromise,
+        new Promise<void>((res) => window.setTimeout(res, 600)),
+      ]);
+      if (activeChannel !== channel) return;
+
+      const existingRaw = channel.presenceState<LobbyMember>();
+      let maxSeq = 0;
+      for (const k of Object.keys(existingRaw)) {
+        const e = existingRaw[k]?.[0];
+        if (e && typeof e.joinSeq === 'number' && e.joinSeq < 1_000_000) {
+          if (e.joinSeq > maxSeq) maxSeq = e.joinSeq;
+        } else if (e) {
+          maxSeq = Math.max(maxSeq, 1);
+        }
+      }
+      const myJoinSeq = maxSeq + 1;
+
       const s = useGameStore.getState();
+      s.setPlayerJoinSeq(myJoinSeq);
       await channel.track({
         id: s.playerId,
         name: s.playerName,
         accent: s.playerAccent,
         joinedAt: s.playerJoinedAt,
+        joinSeq: myJoinSeq,
       });
       s.setOnlineStatus(true, Math.max(1, s.lobbyMembers.length));
 

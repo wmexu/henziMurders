@@ -4,9 +4,11 @@ import { useGameStore } from '../../game/store';
 import { useHenziaStore } from '../../game/henziaStore';
 import { henziaRefs } from '../../game/henziaRefs';
 import {
+  computeRoadGpsRoute,
   CONNECTOR_SEGMENTS,
   DOWNTOWN_X_AVS,
   DOWNTOWN_Z_STS,
+  getWorldMapBuildings,
   HENZIA_MISSIONS,
   INTERSTATE_SEGMENTS,
   ISLAND_SEGMENTS,
@@ -41,7 +43,15 @@ function BurgerIcon() {
  * - Subtle 3D perspective tilt while driving, flat crisp top-down while on foot
  * - Tiny dark circular North 'N' indicator on the bezel edge + crisp white player navigation arrow
  */
-function GtaViMinimap({ isMobile, driving }: { isMobile: boolean; driving: boolean }) {
+function GtaViMinimap({
+  isMobile,
+  driving,
+  onOpenWorldMap,
+}: {
+  isMobile: boolean;
+  driving: boolean;
+  onOpenWorldMap: () => void;
+}) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const northBadgeRef = useRef<HTMLDivElement>(null);
   const distRef = useRef<HTMLDivElement>(null);
@@ -52,25 +62,12 @@ function GtaViMinimap({ isMobile, driving }: { isMobile: boolean; driving: boole
   useEffect(() => {
     let raf = 0;
 
-    // Precompute Downtown & Ocean Drive matte architectural parcel rectangles once for razor-sharp GTA map detail!
-    const parcels: Array<[number, number, number, number]> = [];
-    const blockXs: Array<[number, number]> = [
-      [-430, -330],
-      [-310, -210],
-      [-190, -90],
-      [-70, 30],
-      [50, 108],
-    ];
-    for (let zi = 0; zi < DOWNTOWN_Z_STS.length - 1; zi++) {
-      const z0 = DOWNTOWN_Z_STS[zi] + 12;
-      const z1 = DOWNTOWN_Z_STS[zi + 1] - 12;
-      const h = z1 - z0;
-      for (const [x0, x1] of blockXs) {
-        const w = x1 - x0;
-        parcels.push([x0 + 4, z0 + 4, w - 8, h * 0.44]);
-        parcels.push([x0 + 4, z0 + h * 0.52, w - 8, h * 0.44]);
-      }
-    }
+    const buildings = getWorldMapBuildings();
+
+    let cachedRouteKey = '';
+    let cachedRouteX = Infinity;
+    let cachedRouteZ = Infinity;
+    let cachedRoute: { points: Array<[number, number]>; distanceM: number } = { points: [], distanceM: 0 };
 
     const render = () => {
       const cv = canvasRef.current;
@@ -124,13 +121,15 @@ function GtaViMinimap({ isMobile, driving }: { isMobile: boolean; driving: boole
           ctx.ellipse(ix, iz, 210 * scale, 280 * scale, 0, 0, Math.PI * 2);
           ctx.fill();
 
-          // 3. Individual architectural building parcel footprints (gives genuine GTA V/VI city map richness!)
-          ctx.fillStyle = '#2b2d33';
-          for (let i = 0; i < parcels.length; i++) {
-            const [bx, bz, bw, bh] = parcels[i];
-            const [mx, mz] = toMap(bx, bz);
-            if (mx > W * 2 || mx + bw * scale < -W * 2 || mz > H * 2.5 || mz + bh * scale < -H * 2.5) continue;
-            ctx.fillRect(mx, mz, bw * scale, bh * scale);
+          // 3. Real architectural building footprints matching 3D city skyscrapers, hotels, villas & gas stations!
+          for (let i = 0; i < buildings.length; i++) {
+            const b = buildings[i];
+            const [mx, mz] = toMap(b.x, b.z);
+            const bw = b.w * scale;
+            const bd = b.d * scale;
+            if (mx > W * 2.1 || mx < -W * 2.1 || mz > H * 2.6 || mz < -H * 2.6) continue;
+            ctx.fillStyle = b.kind === 'tower' ? '#25272d' : b.kind === 'gas' ? '#49433b' : '#2c2f36';
+            ctx.fillRect(mx - bw * 0.5, mz - bd * 0.5, bw, bd);
           }
 
           // 4. Road dark curb borders first, then crisp lighter-grey asphalt streets
@@ -182,21 +181,50 @@ function GtaViMinimap({ isMobile, driving }: { isMobile: boolean; driving: boole
           drawRoads('#1d1f24', 1.24);
           drawRoads('#686c75', 1.0);
 
-          // 5. Subtle matte dusty-rose GPS route line & waypoint marker (GTA VI style — strictly zero glow!)
+          // 5. Real Road-Following GTA VI Dusty-Rose GPS Route (strictly follows avenues/highways/bridges — NEVER through buildings!)
           const hz = useHenziaStore.getState();
           const mission = HENZIA_MISSIONS.find((m) => m.id === hz.activeMissionId);
           const cp = mission?.checkpoints[hz.missionCheckpointIdx];
           if (cp) {
-            const [tx, tz] = toMap(cp.x, cp.z);
-            ctx.strokeStyle = '#cf6d9a';
-            ctx.lineWidth = 3.2;
-            ctx.lineCap = 'round';
-            ctx.beginPath();
-            ctx.moveTo(0, 0);
-            ctx.lineTo(tx, tz);
-            ctx.stroke();
+            const routeKey = `${mission?.id}_${hz.missionCheckpointIdx}`;
+            if (
+              routeKey !== cachedRouteKey ||
+              Math.hypot(fx - cachedRouteX, fz - cachedRouteZ) > 1.5
+            ) {
+              cachedRouteKey = routeKey;
+              cachedRouteX = fx;
+              cachedRouteZ = fz;
+              cachedRoute = computeRoadGpsRoute(fx, fz, cp.x, cp.z);
+            }
+
+            const pts = cachedRoute.points;
+            if (pts.length >= 2) {
+              const strokeRoute = (color: string, width: number) => {
+                ctx.strokeStyle = color;
+                ctx.lineWidth = width;
+                ctx.lineCap = 'round';
+                ctx.lineJoin = 'round';
+                ctx.beginPath();
+                const [s0x, s0z] = toMap(pts[0][0], pts[0][1]);
+                const offRoadDist = Math.hypot(pts[0][0] - fx, pts[0][1] - fz);
+                if (offRoadDist <= 10) {
+                  ctx.moveTo(0, 0);
+                  if (offRoadDist > 2.2) ctx.lineTo(s0x, s0z);
+                } else {
+                  ctx.moveTo(s0x, s0z);
+                }
+                for (let i = 1; i < pts.length; i++) {
+                  const [px, pz] = toMap(pts[i][0], pts[i][1]);
+                  ctx.lineTo(px, pz);
+                }
+                ctx.stroke();
+              };
+              strokeRoute('#16171b', 4.8);
+              strokeRoute('#cf6d9a', 3.0);
+            }
 
             // Waypoint pin clamped inside view if distant
+            const [tx, tz] = toMap(cp.x, cp.z);
             let bx = tx;
             let bz = tz;
             const limitX = W * 0.44;
@@ -214,7 +242,7 @@ function GtaViMinimap({ isMobile, driving }: { isMobile: boolean; driving: boole
             ctx.stroke();
 
             if (distRef.current) {
-              const distM = Math.round(Math.hypot(cp.x - fx, cp.z - fz));
+              const distM = Math.round(cachedRoute.distanceM || Math.hypot(cp.x - fx, cp.z - fz));
               distRef.current.textContent = distM >= 1000 ? `${(distM / 1000).toFixed(2)} km` : `${distM} m`;
             }
           }
@@ -229,15 +257,15 @@ function GtaViMinimap({ isMobile, driving }: { isMobile: boolean; driving: boole
             ctx.strokeRect(vx - 3, vz - 4, 6, 8);
           }
 
-          // 7. Remote multiplayer players (clean matte white dots with dark outline, zero glow)
+          // 7. Remote multiplayer friends — clean matte pink dot with dark outline (ZERO glow!)
           for (const rv of henziaRefs.remoteVehicles.values()) {
             const [rx, rz] = toMap(rv.x, rv.z);
-            ctx.fillStyle = '#e5e7eb';
+            ctx.fillStyle = '#ec68a8';
             ctx.beginPath();
-            ctx.arc(rx, rz, 3.6, 0, Math.PI * 2);
+            ctx.arc(rx, rz, 4.1, 0, Math.PI * 2);
             ctx.fill();
-            ctx.strokeStyle = '#111214';
-            ctx.lineWidth = 1.3;
+            ctx.strokeStyle = '#0e0f13';
+            ctx.lineWidth = 1.6;
             ctx.stroke();
           }
 
@@ -292,6 +320,8 @@ function GtaViMinimap({ isMobile, driving }: { isMobile: boolean; driving: boole
 
   return (
     <div
+      onClick={onOpenWorldMap}
+      title="Open Map (M)"
       style={{
         position: 'relative',
         width: `${cssW}px`,
@@ -301,6 +331,8 @@ function GtaViMinimap({ isMobile, driving }: { isMobile: boolean; driving: boole
         border: '1.5px solid rgba(255, 255, 255, 0.16)',
         backgroundColor: '#25272c',
         perspective: '440px',
+        pointerEvents: 'auto',
+        cursor: 'pointer',
       }}
     >
       <canvas
@@ -360,6 +392,551 @@ function GtaViMinimap({ isMobile, driving }: { isMobile: boolean; driving: boole
 }
 
 /**
+ * GTA VI Expanded Full-World Map Overlay (Toggled by M key, occupies ~60% of display over darkened screen)
+ * - Pure matte cartographic aesthetic (ZERO neon, ZERO glow, ZERO clutter panels!)
+ * - Renders ALL real 3D world buildings (Downtown skyscrapers, Ocean Drive hotels/garages, Starfish Island villas,
+ *   Gas Stations, Vinewood Hills mansions), full 20 km road/highway/bridge grid, beach/ocean & elevation contours!
+ * - Interactive drag-pan & scroll-zoom across the entire 20 km x 20 km Greater Henzia map!
+ * - Symmetric blips: YOU = crisp white GPS navigator arrow with dark outline; FRIENDS = matte pink dot with dark outline!
+ */
+function GtaViWorldMapOverlay({
+  isMobile,
+  driving,
+  onClose,
+}: {
+  isMobile: boolean;
+  driving: boolean;
+  onClose: () => void;
+}) {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+
+  // Camera pan/zoom state in refs for butter-smooth 60 FPS interaction with zero React re-renders
+  const viewRef = useRef({
+    centerX: henziaRefs.focusPos.x - 160,
+    centerZ: henziaRefs.focusPos.z,
+    scale: isMobile ? 0.14 : 0.19, // px per world meter (scroll zooms 0.032..0.62)
+    dragging: false,
+    lastX: 0,
+    lastY: 0,
+  });
+
+  useEffect(() => {
+    // Initialize centered cleanly on player so Downtown, Ocean Drive, Bay Bridge & Starfish Island frame immediately!
+    viewRef.current.centerX = henziaRefs.focusPos.x;
+    viewRef.current.centerZ = henziaRefs.focusPos.z;
+    viewRef.current.scale = isMobile ? 0.125 : 0.175;
+    viewRef.current.dragging = false;
+  }, [isMobile]);
+
+  useEffect(() => {
+    let raf = 0;
+    const buildings = getWorldMapBuildings();
+
+    let cachedRouteKey = '';
+    let cachedRouteX = Infinity;
+    let cachedRouteZ = Infinity;
+    let cachedRoute: { points: Array<[number, number]>; distanceM: number } = { points: [], distanceM: 0 };
+
+    const districts: Array<{ label: string; x: number; z: number; minScale: number }> = [
+      { label: 'DOWNTOWN HENZIA', x: -195, z: -240, minScale: 0.045 },
+      { label: 'OCEAN DRIVE', x: 118, z: 460, minScale: 0.08 },
+      { label: 'VICE BEACH', x: 192, z: -480, minScale: 0.06 },
+      { label: 'BAY BRIDGE', x: 385, z: -58, minScale: 0.065 },
+      { label: 'STARFISH ISLAND', x: 785, z: 18, minScale: 0.045 },
+      { label: 'INTERSTATE 95', x: -5200, z: 0, minScale: 0.025 },
+      { label: 'VINEWOOD HILLS', x: -2450, z: -1850, minScale: 0.025 },
+      { label: 'NORTH BAY HIGHLANDS', x: -1650, z: -3400, minScale: 0.025 },
+      { label: 'SOUTH PALM COAST', x: -1650, z: 3400, minScale: 0.025 },
+    ];
+
+    const render = () => {
+      const cv = canvasRef.current;
+      const box = containerRef.current;
+      if (cv && box) {
+        const rect = box.getBoundingClientRect();
+        const W = Math.max(200, Math.round(rect.width));
+        const H = Math.max(160, Math.round(rect.height));
+        const dpr = Math.min(2, window.devicePixelRatio || 1);
+        const tw = Math.round(W * dpr);
+        const th = Math.round(H * dpr);
+        if (cv.width !== tw || cv.height !== th) {
+          cv.width = tw;
+          cv.height = th;
+        }
+
+        const ctx = cv.getContext('2d');
+        if (ctx) {
+          const { centerX, centerZ, scale } = viewRef.current;
+          const halfW = W * 0.5;
+          const halfH = H * 0.5;
+          const toScreen = (wx: number, wz: number): [number, number] => [
+            halfW + (wx - centerX) * scale,
+            halfH + (wz - centerZ) * scale,
+          ];
+
+          ctx.save();
+          ctx.scale(dpr, dpr);
+
+          // 1. Matte desaturated urban/coastal land base
+          ctx.fillStyle = '#383b42';
+          ctx.fillRect(0, 0, W, H);
+
+          // 2. Subtle Vinewood Hills & North/South Highlands topographic terrain zones (matte GTA atlas look!)
+          const [westHillEdge] = toScreen(-780, 0);
+          if (westHillEdge > 0) {
+            ctx.fillStyle = '#32363b';
+            ctx.fillRect(0, 0, Math.min(W, westHillEdge), H);
+          }
+          const [deepHillEdge] = toScreen(-1850, 0);
+          if (deepHillEdge > 0) {
+            ctx.fillStyle = '#2d3137';
+            ctx.fillRect(0, 0, Math.min(W, deepHillEdge), H);
+          }
+          // Subtle topographic contour rings across western highlands
+          ctx.strokeStyle = 'rgba(255, 255, 255, 0.038)';
+          ctx.lineWidth = 1;
+          for (let rx = -1400; rx >= -4800; rx -= 1150) {
+            for (let rz = -3200; rz <= 3200; rz += 1600) {
+              const [cx, cz] = toScreen(rx, rz);
+              const radX = 480 * scale;
+              const radZ = 640 * scale;
+              if (cx + radX < 0 || cx - radX > W || cz + radZ < 0 || cz - radZ > H) continue;
+              ctx.beginPath();
+              ctx.ellipse(cx, cz, radX, radZ, 0.25, 0, Math.PI * 2);
+              ctx.stroke();
+              ctx.beginPath();
+              ctx.ellipse(cx, cz, radX * 0.62, radZ * 0.62, 0.25, 0, Math.PI * 2);
+              ctx.stroke();
+            }
+          }
+
+          // 3. Atlantic Ocean + Coastal Shallow Shelf + Golden-Taupe Vice Beach Sand Strip
+          const [waterLineX] = toScreen(210, 0);
+          const [sandStartX] = toScreen(140, 0);
+          const [shallowEndX] = toScreen(340, 0);
+
+          if (waterLineX < W) {
+            ctx.fillStyle = '#1f2b36';
+            ctx.fillRect(Math.max(0, waterLineX), 0, W - Math.max(0, waterLineX), H);
+            // Subtle shallow coastal turquoise-slate shelf contour
+            if (shallowEndX > 0 && waterLineX < W) {
+              ctx.fillStyle = '#263643';
+              ctx.fillRect(Math.max(0, waterLineX), 0, Math.max(0, shallowEndX - Math.max(0, waterLineX)), H);
+            }
+          }
+          if (sandStartX < W && waterLineX > 0) {
+            ctx.fillStyle = '#534e43';
+            ctx.fillRect(sandStartX, 0, Math.max(1, waterLineX - sandStartX), H);
+          }
+
+          // Ocean Drive beachfront promenade boardwalk strip
+          const [bwX0, bwZ0] = toScreen(130.6, -2400);
+          const [bwX1, bwZ1] = toScreen(140.8, 2400);
+          ctx.fillStyle = '#4e4441';
+          ctx.fillRect(bwX0, bwZ0, Math.max(1.2, bwX1 - bwX0), bwZ1 - bwZ0);
+
+          // 4. Starfish Island (shallow reef ring + golden beach rim + lush dark matte interior!)
+          const [isX, isZ] = toScreen(785, 0);
+          ctx.fillStyle = '#263643';
+          ctx.beginPath();
+          ctx.ellipse(isX, isZ, 265 * scale, 345 * scale, 0, 0, Math.PI * 2);
+          ctx.fill();
+
+          ctx.fillStyle = '#534e43';
+          ctx.beginPath();
+          ctx.ellipse(isX, isZ, 224 * scale, 294 * scale, 0, 0, Math.PI * 2);
+          ctx.fill();
+
+          ctx.fillStyle = '#3b413c';
+          ctx.beginPath();
+          ctx.ellipse(isX, isZ, 196 * scale, 260 * scale, 0, 0, Math.PI * 2);
+          ctx.fill();
+
+          // 5. Downtown Henzia Urban Concrete Plazas & Flagship Gas Station Forecourts
+          const [dtX0, dtZ0] = toScreen(-460, -915);
+          const [dtX1, dtZ1] = toScreen(132, 915);
+          ctx.fillStyle = '#3f424a';
+          ctx.fillRect(dtX0, dtZ0, dtX1 - dtX0, dtZ1 - dtZ0);
+
+          // North Ocean Drive & West I-95 Gas Station paved forecourts
+          const [gs1X0, gs1Z0] = toScreen(64, -988);
+          const [gs1X1, gs1Z1] = toScreen(116, -942);
+          ctx.fillStyle = '#4a4e57';
+          ctx.fillRect(gs1X0, gs1Z0, gs1X1 - gs1X0, gs1Z1 - gs1Z0);
+
+          const [gs2X0, gs2Z0] = toScreen(-555, 96);
+          const [gs2X1, gs2Z1] = toScreen(-488, 144);
+          ctx.fillRect(gs2X0, gs2Z0, gs2X1 - gs2X0, gs2Z1 - gs2Z0);
+
+          // 6. ALL REAL 3D BUILDINGS (Skyscrapers, Ocean Drive Hotels, Garages, Island Villas, Gas Stations, Hillside Mansions!)
+          const shadowOff = Math.max(1, Math.min(3.5, scale * 10));
+          for (let i = 0; i < buildings.length; i++) {
+            const b = buildings[i];
+            const [bx, bz] = toScreen(b.x, b.z);
+            const bw = Math.max(1.8, b.w * scale);
+            const bd = Math.max(1.8, b.d * scale);
+            if (bx + bw < -10 || bx - bw > W + 10 || bz + bd < -10 || bz - bd > H + 10) continue;
+
+            ctx.save();
+            ctx.translate(bx, bz);
+            if (b.rotY !== 0) ctx.rotate(-b.rotY);
+
+            // Subtle architectural elevation drop-shadow
+            if (scale > 0.07) {
+              ctx.fillStyle = 'rgba(12, 13, 17, 0.42)';
+              ctx.fillRect(-bw * 0.5 + shadowOff, -bd * 0.5 + shadowOff, bw, bd);
+            }
+
+            if (b.kind === 'tower') {
+              ctx.fillStyle = '#24272e';
+              ctx.fillRect(-bw * 0.5, -bd * 0.5, bw, bd);
+              if (scale > 0.12) {
+                ctx.strokeStyle = 'rgba(255, 255, 255, 0.08)';
+                ctx.lineWidth = 0.8;
+                ctx.strokeRect(-bw * 0.5, -bd * 0.5, bw, bd);
+              }
+            } else if (b.kind === 'hotel') {
+              ctx.fillStyle = '#2d3038';
+              ctx.fillRect(-bw * 0.5, -bd * 0.5, bw, bd);
+            } else if (b.kind === 'garage') {
+              ctx.fillStyle = '#323640';
+              ctx.fillRect(-bw * 0.5, -bd * 0.5, bw, bd);
+            } else if (b.kind === 'gas') {
+              ctx.fillStyle = '#4c463d';
+              ctx.fillRect(-bw * 0.5, -bd * 0.5, bw, bd);
+            } else {
+              ctx.fillStyle = '#2d3238';
+              ctx.fillRect(-bw * 0.5, -bd * 0.5, bw, bd);
+            }
+            ctx.restore();
+          }
+
+          // 7. Complete 20 km Road, Avenue, Bridge & Interstate 95 Network (Dark Curbs -> Matte Crisp Asphalt)
+          const drawRoadNetwork = (strokeStyle: string, widthMul: number) => {
+            ctx.strokeStyle = strokeStyle;
+            ctx.lineCap = 'square';
+            ctx.lineJoin = 'round';
+
+            // Downtown Grid Avenues & Cross Streets
+            ctx.lineWidth = Math.max(1.5, 16.5 * scale * widthMul);
+            ctx.beginPath();
+            for (const ax of DOWNTOWN_X_AVS) {
+              const [x1, z1] = toScreen(ax, -900);
+              const [x2, z2] = toScreen(ax, 900);
+              ctx.moveTo(x1, z1);
+              ctx.lineTo(x2, z2);
+            }
+            for (const sz of DOWNTOWN_Z_STS) {
+              const [x1, z1] = toScreen(-440, sz);
+              const [x2, z2] = toScreen(120, sz);
+              ctx.moveTo(x1, z1);
+              ctx.lineTo(x2, z2);
+            }
+            ctx.stroke();
+
+            // Ocean Drive North/South, Connectors, Bay Bridge & Starfish Island Perimeter
+            ctx.lineWidth = Math.max(1.8, 19.5 * scale * widthMul);
+            ctx.beginPath();
+            for (const seg of [...CONNECTOR_SEGMENTS, ...ISLAND_SEGMENTS]) {
+              const [x1, z1] = toScreen(seg.ax, seg.az);
+              const [x2, z2] = toScreen(seg.bx, seg.bz);
+              ctx.moveTo(x1, z1);
+              ctx.lineTo(x2, z2);
+            }
+            ctx.stroke();
+
+            // 20 km Interstate 95 Ring Expressway
+            ctx.lineWidth = Math.max(2.4, 26 * scale * widthMul);
+            ctx.beginPath();
+            for (const seg of INTERSTATE_SEGMENTS) {
+              const [x1, z1] = toScreen(seg.ax, seg.az);
+              const [x2, z2] = toScreen(seg.bx, seg.bz);
+              ctx.moveTo(x1, z1);
+              ctx.lineTo(x2, z2);
+            }
+            ctx.stroke();
+          };
+
+          drawRoadNetwork('#191b20', 1.24);
+          drawRoadNetwork('#6c717c', 1.0);
+
+          // Highlighted Interstate 95 & Bridge brighter expressway fill
+          ctx.strokeStyle = '#7e8490';
+          ctx.lineCap = 'round';
+          ctx.lineJoin = 'round';
+          ctx.lineWidth = Math.max(1.8, 22 * scale);
+          ctx.beginPath();
+          for (const seg of INTERSTATE_SEGMENTS) {
+            const [x1, z1] = toScreen(seg.ax, seg.az);
+            const [x2, z2] = toScreen(seg.bx, seg.bz);
+            ctx.moveTo(x1, z1);
+            ctx.lineTo(x2, z2);
+          }
+          ctx.stroke();
+
+          // Bridge cable-stayed pylons markers
+          if (scale > 0.08) {
+            ctx.fillStyle = '#9ca3af';
+            for (const px of [310, 470]) {
+              const [sx, sz] = toScreen(px, 0);
+              const ph = Math.max(3, 12 * scale);
+              ctx.fillRect(sx - 1.5, sz - ph, 3, ph * 2);
+            }
+          }
+
+          // 8. Understated GTA VI Matte District Labels
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          for (const d of districts) {
+            if (scale < d.minScale) continue;
+            const [dx, dz] = toScreen(d.x, d.z);
+            if (dx < -120 || dx > W + 120 || dz < -40 || dz > H + 40) continue;
+            ctx.font = '600 10.5px Inter, system-ui, -apple-system, sans-serif';
+            ctx.fillStyle = 'rgba(12, 13, 16, 0.72)';
+            ctx.fillText(d.label, dx + 1, dz + 1);
+            ctx.fillStyle = 'rgba(226, 230, 238, 0.56)';
+            ctx.fillText(d.label, dx, dz);
+          }
+
+          // 9. Active Real Road-Following GPS Route (dusty-rose matte line, zero glow!)
+          const fx = henziaRefs.focusPos.x;
+          const fz = henziaRefs.focusPos.z;
+          const heading = henziaRefs.focusYaw;
+          const hz = useHenziaStore.getState();
+          const mission = HENZIA_MISSIONS.find((m) => m.id === hz.activeMissionId);
+          const cp = mission?.checkpoints[hz.missionCheckpointIdx];
+          if (cp) {
+            const routeKey = `${mission?.id}_${hz.missionCheckpointIdx}`;
+            if (routeKey !== cachedRouteKey || Math.hypot(fx - cachedRouteX, fz - cachedRouteZ) > 2.5) {
+              cachedRouteKey = routeKey;
+              cachedRouteX = fx;
+              cachedRouteZ = fz;
+              cachedRoute = computeRoadGpsRoute(fx, fz, cp.x, cp.z);
+            }
+            const pts = cachedRoute.points;
+            if (pts.length >= 2) {
+              const strokeRoute = (color: string, width: number) => {
+                ctx.strokeStyle = color;
+                ctx.lineWidth = width;
+                ctx.lineCap = 'round';
+                ctx.lineJoin = 'round';
+                ctx.beginPath();
+                const [s0x, s0z] = toScreen(pts[0][0], pts[0][1]);
+                ctx.moveTo(s0x, s0z);
+                for (let i = 1; i < pts.length; i++) {
+                  const [px, pz] = toScreen(pts[i][0], pts[i][1]);
+                  ctx.lineTo(px, pz);
+                }
+                ctx.stroke();
+              };
+              strokeRoute('#131418', 5.2);
+              strokeRoute('#cf6d9a', 3.2);
+            }
+
+            const [cpx, cpz] = toScreen(cp.x, cp.z);
+            ctx.fillStyle = '#d96ca0';
+            ctx.beginPath();
+            ctx.arc(cpx, cpz, 5.2, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.strokeStyle = '#0f1014';
+            ctx.lineWidth = 1.8;
+            ctx.stroke();
+          }
+
+          // 10. Parked Personal Ferrari Icon when walking on foot
+          if (!driving) {
+            const [vx, vz] = toScreen(henziaRefs.carPos.x, henziaRefs.carPos.z);
+            ctx.fillStyle = '#d4d4d8';
+            ctx.fillRect(vx - 4, vz - 5, 8, 10);
+            ctx.strokeStyle = '#0e0f13';
+            ctx.lineWidth = 1.6;
+            ctx.strokeRect(vx - 4, vz - 5, 8, 10);
+          }
+
+          // 11. FRIEND / OTHER PLAYER BLIPS — Clean Matte Pink Circle with Crisp Dark Outline (ZERO Glow!)
+          //     Automatically symmetric: on their screen THEY are the navigator chevron and YOU are the pink dot!
+          for (const rv of henziaRefs.remoteVehicles.values()) {
+            const [rx, rz] = toScreen(rv.x, rv.z);
+            ctx.fillStyle = '#ec68a8';
+            ctx.beginPath();
+            ctx.arc(rx, rz, 6.2, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.strokeStyle = '#0e0f13';
+            ctx.lineWidth = 2.2;
+            ctx.stroke();
+
+            if (rv.name) {
+              ctx.font = '600 11px Inter, system-ui, -apple-system, sans-serif';
+              ctx.textAlign = 'center';
+              ctx.textBaseline = 'top';
+              ctx.fillStyle = 'rgba(10, 11, 14, 0.88)';
+              ctx.fillText(rv.name, rx + 1, rz + 10);
+              ctx.fillStyle = 'rgba(255, 255, 255, 0.90)';
+              ctx.fillText(rv.name, rx, rz + 9);
+            }
+          }
+
+          // 12. YOUR PLAYER NAVIGATOR ARROW (Crisp White Chevron with Dark Outline pointing exact live heading!)
+          const [ux, uz] = toScreen(fx, fz);
+          ctx.save();
+          ctx.translate(ux, uz);
+          ctx.rotate(-heading);
+          ctx.fillStyle = '#ffffff';
+          ctx.strokeStyle = '#0c0d11';
+          ctx.lineWidth = 2.1;
+          ctx.lineJoin = 'round';
+          ctx.beginPath();
+          ctx.moveTo(0, -9.5);
+          ctx.lineTo(7.2, 7.6);
+          ctx.lineTo(0, 3.8);
+          ctx.lineTo(-7.2, 7.6);
+          ctx.closePath();
+          ctx.fill();
+          ctx.stroke();
+          ctx.restore();
+
+          ctx.restore();
+        }
+      }
+      raf = requestAnimationFrame(render);
+    };
+
+    raf = requestAnimationFrame(render);
+    return () => cancelAnimationFrame(raf);
+  }, [driving]);
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.stopPropagation();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    viewRef.current.dragging = true;
+    viewRef.current.lastX = e.clientX;
+    viewRef.current.lastY = e.clientY;
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!viewRef.current.dragging) return;
+    const dx = e.clientX - viewRef.current.lastX;
+    const dy = e.clientY - viewRef.current.lastY;
+    viewRef.current.lastX = e.clientX;
+    viewRef.current.lastY = e.clientY;
+    viewRef.current.centerX -= dx / viewRef.current.scale;
+    viewRef.current.centerZ -= dy / viewRef.current.scale;
+    // Clamp pan nicely within the 20 km Greater Henzia map bounds
+    viewRef.current.centerX = Math.max(-6400, Math.min(2200, viewRef.current.centerX));
+    viewRef.current.centerZ = Math.max(-5600, Math.min(5600, viewRef.current.centerZ));
+  };
+
+  const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    viewRef.current.dragging = false;
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+    e.stopPropagation();
+    const factor = e.deltaY < 0 ? 1.16 : 0.86;
+    viewRef.current.scale = Math.max(0.032, Math.min(0.62, viewRef.current.scale * factor));
+  };
+
+  const handleDoubleClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    e.stopPropagation();
+    viewRef.current.centerX = henziaRefs.focusPos.x;
+    viewRef.current.centerZ = henziaRefs.focusPos.z;
+    viewRef.current.scale = isMobile ? 0.125 : 0.175;
+  };
+
+  return (
+    <div
+      onClick={onClose}
+      style={{
+        position: 'fixed',
+        inset: 0,
+        zIndex: 45,
+        backgroundColor: 'rgba(0, 0, 0, 0.72)',
+        backdropFilter: 'blur(6px)',
+        WebkitBackdropFilter: 'blur(6px)',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        pointerEvents: 'auto',
+      }}
+    >
+      <div
+        ref={containerRef}
+        onClick={(e) => e.stopPropagation()}
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={handlePointerUp}
+        onPointerCancel={handlePointerUp}
+        onWheel={handleWheel}
+        onDoubleClick={handleDoubleClick}
+        style={{
+          position: 'relative',
+          width: isMobile ? '90vw' : '64vw',
+          height: isMobile ? '62vh' : '64vh',
+          maxWidth: '1120px',
+          maxHeight: '720px',
+          borderRadius: '14px',
+          overflow: 'hidden',
+          border: '1.5px solid rgba(255, 255, 255, 0.16)',
+          backgroundColor: '#25272c',
+          boxShadow: '0 24px 80px rgba(0, 0, 0, 0.75)',
+          cursor: 'grab',
+          touchAction: 'none',
+          userSelect: 'none',
+        }}
+      >
+        <canvas ref={canvasRef} style={{ width: '100%', height: '100%', display: 'block' }} />
+
+        {/* Clean minimal North compass dot (top-right inside map frame) */}
+        <div
+          style={{
+            position: 'absolute',
+            top: '12px',
+            right: '12px',
+            width: '22px',
+            height: '22px',
+            borderRadius: '9999px',
+            backgroundColor: 'rgba(14, 15, 19, 0.88)',
+            border: '1px solid rgba(255, 255, 255, 0.24)',
+            color: '#ffffff',
+            fontSize: '10px',
+            fontWeight: 700,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            pointerEvents: 'none',
+          }}
+        >
+          N
+        </div>
+
+        {/* Ultra-minimal unobtrusive key hint in bottom-right */}
+        <div
+          style={{
+            position: 'absolute',
+            bottom: '10px',
+            right: '12px',
+            fontSize: '10.5px',
+            fontWeight: 500,
+            color: 'rgba(255, 255, 255, 0.45)',
+            letterSpacing: '0.01em',
+            textShadow: '0 1px 2px rgba(0, 0, 0, 0.8)',
+            pointerEvents: 'none',
+          }}
+        >
+          {isMobile ? 'Drag · Tap outside to close' : 'Drag · Scroll to zoom · M to close'}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/**
  * HENZIA Clean Minimalist HUD — 100% unified with henziMurders:
  * - Exact henziMurders top-left Burger Pill + EscapeMenu slide-up modal
  * - Exact henziMurders collapsible top-right Players list with Invite link
@@ -381,6 +958,8 @@ export function HenziaHUD() {
   } = useGameStore();
   const mode = useHenziaStore((s) => s.mode);
   const setMode = useHenziaStore((s) => s.setMode);
+  const worldMapOpen = useHenziaStore((s) => s.worldMapOpen);
+  const setWorldMapOpen = useHenziaStore((s) => s.setWorldMapOpen);
 
   const [boardCollapsed, setBoardCollapsed] = useState(true);
   const [copied, setCopied] = useState(false);
@@ -573,7 +1152,7 @@ export function HenziaHUD() {
       </div>
 
       {/* BOTTOM-LEFT: GTA VI Matte Wide Rectangular Corner Map (ZERO Neon, ZERO Glow!) */}
-      {!escapeMenuOpen && (
+      {!escapeMenuOpen && !worldMapOpen && (
         <div
           style={{
             position: 'absolute',
@@ -582,8 +1161,24 @@ export function HenziaHUD() {
             zIndex: 10,
           }}
         >
-          <GtaViMinimap isMobile={isMobile} driving={mode === 'driving'} />
+          <GtaViMinimap
+            isMobile={isMobile}
+            driving={mode === 'driving'}
+            onOpenWorldMap={() => {
+              if (document.pointerLockElement) document.exitPointerLock?.();
+              setWorldMapOpen(true);
+            }}
+          />
         </div>
+      )}
+
+      {/* CENTERED 60% SCREEN: GTA VI Expanded Full-World Map on M Key */}
+      {worldMapOpen && !escapeMenuOpen && (
+        <GtaViWorldMapOverlay
+          isMobile={isMobile}
+          driving={mode === 'driving'}
+          onClose={() => setWorldMapOpen(false)}
+        />
       )}
 
       {/* Subtle Monochrome Context Prompt when on foot near vehicle (exact henziMurders style) */}

@@ -410,26 +410,34 @@ function distToSegSq(px: number, pz: number, ax: number, az: number, bx: number,
 }
 
 /**
- * Builds a smooth sculpted Terrain mesh recessed cleanly below all roads & Downtown blocks.
+ * Builds a smooth sculpted Terrain mesh with REAL Biome Blend Weights (Golden Beach Sand <-> Soft Florida Grass <-> Coastal Rock)
+ * that sits 100% FLUSH with roads, sidewalks, boardwalks & gas stations (ZERO floating gaps or sunken trenches!).
  */
 function buildTerrainGeo(centerX: number, centerZ: number, span: number, segs: number): THREE.BufferGeometry {
   const geo = new THREE.PlaneGeometry(span, span, segs, segs);
   geo.rotateX(-Math.PI / 2);
   const pos = geo.attributes.position as THREE.BufferAttribute;
   const colors = new Float32Array(pos.count * 3);
-  const cSand = new THREE.Color('#d8c094');
-  const cGrass = new THREE.Color('#3c522c');
-  const cDeepGrass = new THREE.Color('#2c3e20');
-  const cRock = new THREE.Color('#665e54');
-  const cUrban = new THREE.Color('#6a665f');
+  const sandWeights = new Float32Array(pos.count);
+  const cSand = new THREE.Color('#d8c6a6');
+  const cGrass = new THREE.Color('#445c30');
+  const cDeepGrass = new THREE.Color('#354a24');
+  const cRock = new THREE.Color('#6b6358');
   const cTmp = new THREE.Color();
+
+  const smoothstep01 = (e0: number, e1: number, x: number) => {
+    const t = Math.max(0, Math.min(1, (x - e0) / (e1 - e0)));
+    return t * t * (3 - 2 * t);
+  };
 
   for (let i = 0; i < pos.count; i++) {
     const wx = pos.getX(i) + centerX;
     const wz = pos.getZ(i) + centerZ;
 
-    if (wx >= 152 && wx <= 622 && Math.abs(wz) <= 26) {
-      pos.setY(i, -3.2);
+    // 1. Keep shipping channel seabed smoothly underwater beneath Bay Bridge (ends cleanly at beach & Starfish Island abutments!)
+    if (wx >= 175 && wx <= 575 && Math.abs(wz) <= 22) {
+      pos.setY(i, -2.4);
+      sandWeights[i] = 1.0;
       colors[i * 3] = cSand.r; colors[i * 3 + 1] = cSand.g; colors[i * 3 + 2] = cSand.b;
       continue;
     }
@@ -437,52 +445,76 @@ function buildTerrainGeo(centerX: number, centerZ: number, span: number, segs: n
     const g = sampleWorldGround(wx, wz);
     let y = g.y;
 
-    const inDowntownOrOceanDrive =
-      (wx >= -510 && wx <= 140 && Math.abs(wz) <= 950) ||
-      (wx >= 96 && wx <= 142 && Math.abs(wz) <= 2450);
+    // 2. Recess ONLY vertices strictly underneath paved urban aprons / asphalt lanes (by minimal -0.18m so shoulders stay 100% FLUSH!)
+    const strictlyInsideDowntownSlab = wx >= -488 && wx <= 134 && Math.abs(wz) <= 912;
+    const strictlyUnderOceanDrive = wx >= 103 && wx <= 139 && Math.abs(wz) <= 2400;
+    const strictlyUnderGasApron =
+      (wx >= 66 && wx <= 116 && wz >= -986 && wz <= -944) ||
+      (wx >= -552 && wx <= -490 && wz >= 98 && wz <= 142);
 
-    if (inDowntownOrOceanDrive) {
-      y = BASE_CITY_Y - 0.52;
+    if (strictlyInsideDowntownSlab || strictlyUnderOceanDrive || strictlyUnderGasApron) {
+      y = BASE_CITY_Y - 0.18;
     } else if (g.surface === 'road' || g.surface === 'highway') {
-      y = g.y - 0.45;
+      y = g.y - 0.16;
     } else {
-      let nearRoad = false;
+      // Narrow shoulder guard (only within exact road asphalt half-width + 2m so terrain tris never clip asphalt, yet verges sit FLUSH!)
+      let underRoadEdge = false;
       for (let s = 0; s < INTERSTATE_SEGMENTS.length; s++) {
         const seg = INTERSTATE_SEGMENTS[s];
-        if (distToSegSq(wx, wz, seg.ax, seg.az, seg.bx, seg.bz) < 38 * 38) {
-          nearRoad = true;
+        const r = seg.width * 0.5 + 3.0;
+        if (distToSegSq(wx, wz, seg.ax, seg.az, seg.bx, seg.bz) < r * r) {
+          underRoadEdge = true;
           break;
         }
       }
-      if (!nearRoad) {
+      if (!underRoadEdge) {
         for (let s = 0; s < CONNECTOR_SEGMENTS.length; s++) {
           const seg = CONNECTOR_SEGMENTS[s];
-          if (seg.kind !== 'bridge' && distToSegSq(wx, wz, seg.ax, seg.az, seg.bx, seg.bz) < 32 * 32) {
-            nearRoad = true;
-            break;
+          if (seg.kind !== 'bridge') {
+            const r = seg.width * 0.5 + 2.5;
+            if (distToSegSq(wx, wz, seg.ax, seg.az, seg.bx, seg.bz) < r * r) {
+              underRoadEdge = true;
+              break;
+            }
           }
         }
       }
-      if (nearRoad) y -= 0.42;
+      if (underRoadEdge) y -= 0.14;
     }
 
     pos.setY(i, y);
 
-    if (wx > 136 || g.surface === 'sand' || g.surface === 'water') {
-      cTmp.copy(cSand);
-    } else if (g.surface === 'hills') {
-      const nMix = (Math.sin(wx * 0.012) * Math.cos(wz * 0.011) + 1) * 0.5;
-      const rockMix = Math.min(1, Math.max(0, (g.y - 26) / 36));
-      cTmp.copy(cGrass).lerp(cDeepGrass, nMix * 0.55).lerp(cRock, rockMix);
-    } else {
-      cTmp.copy(cUrban);
+    // 3. Smooth organic Sand <-> Grass <-> Rock biome weights (ZERO harsh stripes or green sushi-leaf sand!)
+    const coastWave = Math.sin(wz * 0.011) * 9.0 + Math.cos(wz * 0.029) * 4.5;
+    let sandW = 0.0;
+    if (wx > 110) {
+      // Vice Beach: smooth 24m natural transition from soft coastal park grass -> pure silky Miami golden beach sand!
+      sandW = smoothstep01(122 + coastWave * 0.4, 146 + coastWave * 0.4, wx);
+      // Starfish Island interior transitions softly from golden perimeter beach sand -> lush tropical island lawn!
+      const ix = (wx - 785) / 215;
+      const iz = wz / 285;
+      const ir = Math.hypot(ix, iz);
+      if (ir < 1.05) {
+        sandW = smoothstep01(0.58, 0.90, ir);
+      }
+    } else if (Math.abs(wz) > 910 && wx > -60) {
+      // Gentle coastal sand-dune transition along North & South coastal boulevard outside Downtown!
+      sandW = smoothstep01(25 + coastWave, 108 + coastWave, wx) * 0.85;
     }
+    sandWeights[i] = sandW;
+
+    // Vertex tint (kept clean near white on sand so beach_sand_color.jpg shines naturally, soft natural tonal depth on hills!)
+    const nMix = (Math.sin(wx * 0.012) * Math.cos(wz * 0.011) + 1) * 0.5;
+    const rockMix = smoothstep01(24, 58, g.y);
+    cTmp.copy(cGrass).lerp(cDeepGrass, nMix * 0.45).lerp(cRock, rockMix);
+    cTmp.lerp(cSand, sandW);
     colors[i * 3] = cTmp.r;
     colors[i * 3 + 1] = cTmp.g;
     colors[i * 3 + 2] = cTmp.b;
   }
 
   geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  geo.setAttribute('aSandMix', new THREE.BufferAttribute(sandWeights, 1));
   geo.computeVertexNormals();
   return geo;
 }
@@ -505,7 +537,7 @@ function buildRoadRibbonGeometry(segments: HighwaySegment[], yOffset = 0.04): TH
     const nx = -uz;
     const nz = ux;
     const hw = seg.width * 0.5;
-    const stepLen = seg.kind === 'bridge' ? 6 : 30;
+    const stepLen = seg.kind === 'bridge' ? 3 : 24;
     const steps = Math.max(2, Math.ceil(len / stepLen));
 
     for (let i = 0; i <= steps; i++) {
@@ -573,6 +605,11 @@ function buildUrbanStreetDetailsGeo() {
   const paverUv: number[] = [];
   const paverIdx: number[] = [];
   let pavV = 0;
+
+  const plazaPos: number[] = [];
+  const plazaUv: number[] = [];
+  const plazaIdx: number[] = [];
+  let plzV = 0;
 
   const pushQuad = (arrPos: number[], arrIdx: number[], base: number, x0: number, x1: number, z0: number, z1: number, y: number) => {
     arrPos.push(x0, y, z0, x1, y, z0, x1, y, z1, x0, y, z1);
@@ -716,11 +753,43 @@ function buildUrbanStreetDetailsGeo() {
       pavV = pushUvQuad(paverPos, paverUv, paverIdx, pavV, x1 - 0.48 - pw, x1 - 0.48, z0 + 0.48, z1 - 0.48, BASE_CITY_Y + 0.145, 5.5);
       pavV = pushUvQuad(paverPos, paverUv, paverIdx, pavV, x0 + 0.48 + pw, x1 - 0.48 - pw, z0 + 0.48, z0 + 0.48 + pw, BASE_CITY_Y + 0.145, 5.5);
       pavV = pushUvQuad(paverPos, paverUv, paverIdx, pavV, x0 + 0.48 + pw, x1 - 0.48 - pw, z1 - 0.48 - pw, z1 - 0.48, BASE_CITY_Y + 0.145, 5.5);
+
+      // Flush raised concrete interior block plaza at exact sidewalk height BASE_CITY_Y + 0.142 (ZERO sunken buildings or floating curbs!)
+      plzV = pushUvQuad(plazaPos, plazaUv, plazaIdx, plzV, x0 + 0.48 + pw, x1 - 0.48 - pw, z0 + 0.48 + pw, z1 - 0.48 - pw, BASE_CITY_Y + 0.142, 10.0);
     }
   }
-  // Ocean Drive East Beachfront Raised Concrete Curb (runs smoothly along x = 130.2, leaving Bay Bridge junction open!)
-  pushBox(130.1, 130.62, -2380, -18, curbBot, curbH);
-  pushBox(130.1, 130.62, 18, 2380, curbBot, curbH);
+  // Ocean Drive East Beachfront Raised Concrete Curb (road edge x = 130.2) + Beachfront Retaining Lip (x = 140.8) extending into flush sand!
+  pushBox(130.1, 130.62, -2395, -18, curbBot, curbH);
+  pushBox(130.1, 130.62, 18, 2395, curbBot, curbH);
+  pushBox(140.6, 141.12, -2395, -18, BASE_CITY_Y - 0.42, curbH);
+  pushBox(140.6, 141.12, 18, 2395, BASE_CITY_Y - 0.42, curbH);
+
+  // Full-Length 4.8km West Ocean Drive Pedestrian Sidewalk Curbs North & South of Downtown (with clean driveway opening for North Gas Station at z=-978..-952!)
+  pushBox(109.45, 109.95, -2395, -978, curbBot, curbH);
+  pushBox(109.45, 109.95, -952, -910, curbBot, curbH);
+  pushBox(109.45, 109.95, 910, 2395, curbBot, curbH);
+  // Outer pedestrian sidewalk garden border curb (clean architectural transition between sidewalk & coastal grass/sand!)
+  pushBox(101.4, 101.9, -2395, -988, BASE_CITY_Y - 0.36, curbH);
+  pushBox(101.4, 101.9, -942, -910, BASE_CITY_Y - 0.36, curbH);
+  pushBox(101.4, 101.9, 910, 2395, BASE_CITY_Y - 0.36, curbH);
+
+  // North Ocean Drive Gas Station Forecourt Perimeter Pedestrian Curbs (x = 64..102, z = -988..-942)
+  pushBox(63.6, 109.8, -988.4, -987.8, BASE_CITY_Y - 0.36, curbH);
+  pushBox(63.6, 109.8, -942.2, -941.6, BASE_CITY_Y - 0.36, curbH);
+  pushBox(63.6, 64.2, -988.4, -941.6, BASE_CITY_Y - 0.36, curbH);
+
+  // West Downtown Connector Pedestrian Sidewalk Curbs (z = -540, 0, +540 from x = -546 to -449)
+  for (const cz of [-540, 0, 540]) {
+    pushBox(-546, -449, cz - 9.1, cz - 8.6, curbBot, curbH);
+    pushBox(-546, -449, cz + 8.6, cz + 9.1, curbBot, curbH);
+    pushBox(-546, -449, cz - 14.4, cz - 13.9, BASE_CITY_Y - 0.36, curbH);
+    pushBox(-546, -449, cz + 13.9, cz + 14.4, BASE_CITY_Y - 0.36, curbH);
+  }
+
+  // Downtown Outer Perimeter Concrete Retaining Skirt (eliminates any thin floating concrete slab edge!)
+  pushBox(-495, 102, -920.4, -919.7, BASE_CITY_Y - 0.45, BASE_CITY_Y + 0.16);
+  pushBox(-495, 102, 919.7, 920.4, BASE_CITY_Y - 0.45, BASE_CITY_Y + 0.16);
+  pushBox(-495.4, -494.7, -920, 920, BASE_CITY_Y - 0.45, BASE_CITY_Y + 0.16);
 
   const padsGeo = new THREE.BufferGeometry();
   padsGeo.setAttribute('position', new THREE.Float32BufferAttribute(padPos, 3));
@@ -749,7 +818,13 @@ function buildUrbanStreetDetailsGeo() {
   paversGeo.setIndex(paverIdx);
   paversGeo.computeVertexNormals();
 
-  return { padsGeo, stripesGeo, yellowGoreGeo, curbsGeo, paversGeo };
+  const plazasGeo = new THREE.BufferGeometry();
+  plazasGeo.setAttribute('position', new THREE.Float32BufferAttribute(plazaPos, 3));
+  plazasGeo.setAttribute('uv', new THREE.Float32BufferAttribute(plazaUv, 2));
+  plazasGeo.setIndex(plazaIdx);
+  plazasGeo.computeVertexNormals();
+
+  return { padsGeo, stripesGeo, yellowGoreGeo, curbsGeo, paversGeo, plazasGeo };
 }
 
 /** Builds solid arched concrete bridge deck underside & side safety parapets over Henzia Bay */
@@ -760,7 +835,7 @@ function buildBayBridgeStructureGeometry(): THREE.BufferGeometry {
 
   const xStart = 158;
   const xEnd = 618;
-  const steps = 64;
+  const steps = 128;
   const halfW = 10.6;
   const wallH = 1.25;
   const deckThickness = 1.8;
@@ -807,7 +882,6 @@ function buildBayBridgeStructureGeometry(): THREE.BufferGeometry {
 export function HenziaTerrainAndRoads() {
   const [
     asphaltNor,
-    sidewalkCol,
     sidewalkNor,
     sidewalkRgh,
     paverCol,
@@ -815,12 +889,11 @@ export function HenziaTerrainAndRoads() {
     paverRgh,
     curbCol,
     curbNor,
-    grassCol,
-    grassNor,
-    grassRgh,
+    beachSandCol,
+    beachSandNor,
+    floridaGrassCol,
   ] = useLoader(THREE.TextureLoader, [
     '/textures/henzia/asphalt_weathered_normal.jpg',
-    '/textures/henzia/sidewalk_color.jpg',
     '/textures/henzia/sidewalk_normal.jpg',
     '/textures/henzia/sidewalk_rough.jpg',
     '/textures/henzia/paver_color.jpg',
@@ -828,9 +901,9 @@ export function HenziaTerrainAndRoads() {
     '/textures/henzia/paver_rough.jpg',
     '/textures/henzia/concrete_curb_color.jpg',
     '/textures/henzia/concrete_curb_normal.jpg',
-    '/textures/henzia/grass_color.jpg',
-    '/textures/henzia/grass_normal.jpg',
-    '/textures/henzia/grass_rough.jpg',
+    '/textures/henzia/beach_sand_color.jpg',
+    '/textures/henzia/beach_sand_normal.jpg',
+    '/textures/henzia/florida_grass_color.jpg',
   ]);
 
   const mats = useMemo(() => {
@@ -960,21 +1033,114 @@ export function HenziaTerrainAndRoads() {
       side: THREE.DoubleSide,
     });
 
+    // REAL DUAL-BIOME SEAMLESS TERRAIN MATERIAL:
+    // Silky golden Miami Beach sand (`beach_sand_color.jpg`) smoothly blending into soft natural Florida park grass (`florida_grass_color.jpg`)!
+    // ZERO crunchy sushi-leaf grass blades on the beach, ZERO headlight sparkle blowout!
+    const sandTex = configureRepeat(beachSandCol, 1, 1, true);
+    const grassTex = configureRepeat(floridaGrassCol, 1, 1, true);
+    const sandNor = configureRepeat(beachSandNor, 140, 140, false);
+
     const terrainMat = new THREE.MeshStandardMaterial({
-      map: configureRepeat(grassCol, 110, 110, true),
-      normalMap: configureRepeat(grassNor, 110, 110, false),
-      normalScale: new THREE.Vector2(0.85, 0.85),
-      roughnessMap: configureRepeat(grassRgh, 110, 110, false),
-      vertexColors: true,
-      roughness: 0.92,
-      metalness: 0.01,
-      envMapIntensity: 0.4,
+      color: '#ffffff',
+      normalMap: sandNor,
+      normalScale: new THREE.Vector2(0.16, 0.16),
+      roughness: 1.0,
+      metalness: 0.0,
+      envMapIntensity: 0.08,
     });
+    terrainMat.onBeforeCompile = (shader) => {
+      shader.uniforms.uSandTex = { value: sandTex };
+      shader.uniforms.uGrassTex = { value: grassTex };
+      shader.vertexShader = shader.vertexShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+          attribute float aSandMix;
+          varying float vSandMix;
+          varying vec2 vWorldXZ;
+          varying float vWorldY;`
+        )
+        .replace(
+          '#include <worldpos_vertex>',
+          `#include <worldpos_vertex>
+          vec4 henziaWp = modelMatrix * vec4(transformed, 1.0);
+          vWorldXZ = henziaWp.xz;
+          vWorldY = henziaWp.y;
+          vSandMix = aSandMix;`
+        );
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+          uniform sampler2D uSandTex;
+          uniform sampler2D uGrassTex;
+          varying float vSandMix;
+          varying vec2 vWorldXZ;
+          varying float vWorldY;`
+        )
+        .replace(
+          '#include <map_fragment>',
+          `#include <map_fragment>
+          vec2 sandUv = vWorldXZ * 0.072;
+          vec2 grassUv = vWorldXZ * 0.058;
+          vec3 sCol = texture2D(uSandTex, sandUv).rgb;
+          vec3 gCol = texture2D(uGrassTex, grassUv).rgb;
+          // Subtle macro beach dampness near ocean waterline (x ~ 195..225) & warm rock blend high on mountains!
+          float wetShore = smoothstep(1.08, 0.78, vWorldY) * vSandMix;
+          sCol *= mix(1.0, 0.76, wetShore);
+          float macroVar = 0.94 + 0.12 * sin(vWorldXZ.x * 0.018) * cos(vWorldXZ.y * 0.016);
+          float rockW = smoothstep(26.0, 56.0, vWorldY);
+          vec3 landCol = mix(gCol * macroVar, vec3(0.38, 0.35, 0.31) * macroVar, rockW);
+          // Smooth organic micro-dithered blend between real beach sand & soft Florida grass!
+          float sNoise = sin(vWorldXZ.x * 0.09 + vWorldXZ.y * 0.07) * 0.08;
+          float blendSand = clamp(vSandMix + sNoise * (1.0 - abs(vSandMix * 2.0 - 1.0)), 0.0, 1.0);
+          diffuseColor.rgb *= mix(landCol, sCol, blendSand);`
+        );
+    };
+    terrainMat.customProgramCacheKey = () => 'henzia_dual_biome_sand_grass_v1';
 
     const farTerrainMat = new THREE.MeshStandardMaterial({
       vertexColors: true,
-      roughness: 0.96,
+      roughness: 1.0,
       metalness: 0.0,
+      envMapIntensity: 0.08,
+    });
+
+    const blockPlazaTex = createConcreteSidewalkTexture();
+    blockPlazaTex.repeat.set(1, 1);
+    const blockPlazaMat = new THREE.MeshStandardMaterial({
+      map: blockPlazaTex,
+      normalMap: configureRepeat(sidewalkNor, 1, 1, false),
+      normalScale: new THREE.Vector2(0.55, 0.55),
+      roughness: 0.92,
+      metalness: 0.01,
+      color: '#aca79d',
+      envMapIntensity: 0.26,
+    });
+
+    // Dedicated continuous concrete pedestrian sidewalk material for Ocean Drive North/South & Gas Station walkways
+    const coastalSidewalkTex = createConcreteSidewalkTexture();
+    coastalSidewalkTex.repeat.set(1.5, 420);
+    const coastalSidewalkMat = new THREE.MeshStandardMaterial({
+      map: coastalSidewalkTex,
+      normalMap: configureRepeat(sidewalkNor, 2, 420, false),
+      normalScale: new THREE.Vector2(0.55, 0.55),
+      roughness: 0.90,
+      metalness: 0.01,
+      color: '#b0aba1',
+      envMapIntensity: 0.30,
+    });
+
+    const connectorWalkTex = createConcreteSidewalkTexture();
+    connectorWalkTex.repeat.set(16, 1.2);
+    const connectorWalkMat = new THREE.MeshStandardMaterial({
+      map: connectorWalkTex,
+      normalMap: configureRepeat(sidewalkNor, 16, 1.2, false),
+      normalScale: new THREE.Vector2(0.55, 0.55),
+      roughness: 0.90,
+      metalness: 0.01,
+      color: '#b0aba1',
+      envMapIntensity: 0.30,
     });
 
     return {
@@ -986,13 +1152,16 @@ export function HenziaTerrainAndRoads() {
       curbMat,
       paverMat,
       sidewalkMat,
+      blockPlazaMat,
+      coastalSidewalkMat,
+      connectorWalkMat,
       boardwalkMat,
       parkingLotMat,
       bridgeConcreteMat,
       terrainMat,
       farTerrainMat,
     };
-  }, [asphaltNor, sidewalkCol, sidewalkNor, sidewalkRgh, paverCol, paverNor, paverRgh, curbCol, curbNor, grassCol, grassNor, grassRgh]);
+  }, [asphaltNor, sidewalkNor, sidewalkRgh, paverCol, paverNor, paverRgh, curbCol, curbNor, beachSandCol, beachSandNor, floridaGrassCol]);
 
   const {
     cityRoadsGeo,
@@ -1002,6 +1171,7 @@ export function HenziaTerrainAndRoads() {
     yellowGoreGeo,
     curbsGeo,
     paversGeo,
+    plazasGeo,
     bridgeStructGeo,
     farWorldGeo,
   } = useMemo(() => {
@@ -1038,8 +1208,9 @@ export function HenziaTerrainAndRoads() {
     );
     const urbanDetails = buildUrbanStreetDetailsGeo();
     const bStruct = buildBayBridgeStructureGeometry();
-    const farGeo = buildTerrainGeo(0, 0, 20000, 128);
-    farGeo.translate(0, -0.65, 0);
+    const farGeo = buildTerrainGeo(0, 0, 20000, 140);
+    // Keep coarse far-terrain shell well below high-res near-terrain & highway ribbons so coarse triangles NEVER poke through roads!
+    farGeo.translate(0, -3.5, 0);
 
     return {
       cityRoadsGeo: cityGeo,
@@ -1063,7 +1234,7 @@ export function HenziaTerrainAndRoads() {
     }
   });
 
-  const nearTerrainGeo = useMemo(() => buildTerrainGeo(terrainCenter[0], terrainCenter[1], 2600, 96), [terrainCenter]);
+  const nearTerrainGeo = useMemo(() => buildTerrainGeo(terrainCenter[0], terrainCenter[1], 1800, 144), [terrainCenter]);
 
   useEffect(() => {
     return () => {
@@ -1094,17 +1265,63 @@ export function HenziaTerrainAndRoads() {
         receiveShadow
       />
 
-      {/* Downtown Henzia weathered concrete sidewalk apron */}
-      <mesh position={[-175, BASE_CITY_Y - 0.015, 0]} rotation={[-Math.PI / 2, 0, 0]} material={mats.sidewalkMat} receiveShadow>
-        <planeGeometry args={[640, 1840]} />
+      {/* Downtown Henzia weathered concrete sub-apron + flush raised block interior plazas */}
+      <mesh position={[-193, BASE_CITY_Y - 0.015, 0]} rotation={[-Math.PI / 2, 0, 0]} material={mats.sidewalkMat} receiveShadow>
+        <planeGeometry args={[604, 1840]} />
       </mesh>
+      <mesh geometry={plazasGeo} material={mats.blockPlazaMat} receiveShadow />
+
+      {/* North & South Ocean Drive West Pedestrian Sidewalks (split cleanly around Downtown cross-streets & Gas Station driveway!) */}
+      <mesh position={[105.6, BASE_CITY_Y + 0.142, -1694]} rotation={[-Math.PI / 2, 0, 0]} material={mats.coastalSidewalkMat} receiveShadow>
+        <planeGeometry args={[8.1, 1412]} />
+      </mesh>
+      <mesh position={[105.6, BASE_CITY_Y + 0.142, -925.5]} rotation={[-Math.PI / 2, 0, 0]} material={mats.connectorWalkMat} receiveShadow>
+        <planeGeometry args={[8.1, 33]} />
+      </mesh>
+      <mesh position={[105.6, BASE_CITY_Y + 0.142, 1654.5]} rotation={[-Math.PI / 2, 0, 0]} material={mats.coastalSidewalkMat} receiveShadow>
+        <planeGeometry args={[8.1, 1491]} />
+      </mesh>
+
+      {/* Flagship North Ocean Drive Gas Station — REAL Paved Asphalt Driveway + Concrete Forecourt + Pedestrian Perimeter Walkways! */}
+      <mesh position={[87, BASE_CITY_Y + 0.055, -965]} rotation={[-Math.PI / 2, 0, 0]} material={mats.intersectionPadMat} receiveShadow>
+        <planeGeometry args={[46, 46]} />
+      </mesh>
+      <mesh position={[108, BASE_CITY_Y + 0.06, -965]} rotation={[-Math.PI / 2, 0, 0]} material={mats.intersectionPadMat} receiveShadow>
+        <planeGeometry args={[12, 26]} />
+      </mesh>
+      <mesh position={[87, BASE_CITY_Y + 0.144, -990.5]} rotation={[-Math.PI / 2, 0, 0]} material={mats.connectorWalkMat} receiveShadow>
+        <planeGeometry args={[48, 5]} />
+      </mesh>
+      <mesh position={[87, BASE_CITY_Y + 0.144, -939.5]} rotation={[-Math.PI / 2, 0, 0]} material={mats.connectorWalkMat} receiveShadow>
+        <planeGeometry args={[48, 5]} />
+      </mesh>
+
+      {/* Flagship West Downtown Gas Station Paved Forecourt & Driveway connecting cleanly to I-95! */}
+      <mesh position={[-520, BASE_CITY_Y + 0.055, 120]} rotation={[-Math.PI / 2, 0, 0]} material={mats.intersectionPadMat} receiveShadow>
+        <planeGeometry args={[56, 44]} />
+      </mesh>
+
+      {/* Paved Pedestrian Sidewalks bordering ALL 3 West Downtown Connector Streets (z = -540, 0, +540)! */}
+      {[-540, 0, 540].map((cz) => (
+        <group key={cz}>
+          <mesh position={[-497.5, BASE_CITY_Y + 0.142, cz - 11.4]} rotation={[-Math.PI / 2, 0, 0]} material={mats.connectorWalkMat} receiveShadow>
+            <planeGeometry args={[98, 5.4]} />
+          </mesh>
+          <mesh position={[-497.5, BASE_CITY_Y + 0.142, cz + 11.4]} rotation={[-Math.PI / 2, 0, 0]} material={mats.connectorWalkMat} receiveShadow>
+            <planeGeometry args={[98, 5.4]} />
+          </mesh>
+        </group>
+      ))}
 
       {/* Warm Miami Beach Terracotta-Rose Paver Sidewalk Borders wrapping every city block (Ref #4!) */}
       <mesh geometry={paversGeo} material={mats.paverMat} receiveShadow />
 
-      {/* Ocean Drive Beachfront Terracotta-Paver Promenade Boardwalk (x = 130.6 .. 140.8) */}
-      <mesh position={[135.7, BASE_CITY_Y + 0.145, 0]} rotation={[-Math.PI / 2, 0, 0]} material={mats.boardwalkMat} receiveShadow>
-        <planeGeometry args={[10.2, 4800]} />
+      {/* Ocean Drive Beachfront Terracotta-Paver Promenade Boardwalk (split cleanly around Bay Bridge z = -11..+11!) */}
+      <mesh position={[135.7, BASE_CITY_Y + 0.145, -1205.5]} rotation={[-Math.PI / 2, 0, 0]} material={mats.boardwalkMat} receiveShadow>
+        <planeGeometry args={[10.2, 2389]} />
+      </mesh>
+      <mesh position={[135.7, BASE_CITY_Y + 0.145, 1205.5]} rotation={[-Math.PI / 2, 0, 0]} material={mats.boardwalkMat} receiveShadow>
+        <planeGeometry args={[10.2, 2389]} />
       </mesh>
 
       {/* Striped Roadside Commercial Parking Lots (Ref #3!) */}

@@ -49,6 +49,7 @@ interface HenziaState {
   audioMuted: boolean;
   showControls: boolean;
   showMenu: boolean;
+  worldMapOpen: boolean;
 
   // RPG Progression & World Telemetry
   district: string;
@@ -87,6 +88,8 @@ interface HenziaState {
   toggleMute: () => void;
   toggleControls: () => void;
   setShowMenu: (open: boolean) => void;
+  setWorldMapOpen: (open: boolean) => void;
+  toggleWorldMap: () => void;
   setDistrict: (district: string) => void;
   addOdometer: (km: number, speedKmh: number) => void;
   startMission: (missionId: string) => void;
@@ -135,6 +138,7 @@ export const useHenziaStore = create<HenziaState>((set, get) => ({
   audioMuted: false,
   showControls: false,
   showMenu: false,
+  worldMapOpen: false,
 
   district: 'OCEAN DRIVE',
   districtFlashNonce: 0,
@@ -185,6 +189,8 @@ export const useHenziaStore = create<HenziaState>((set, get) => ({
   toggleMute: () => set((s) => ({ audioMuted: !s.audioMuted })),
   toggleControls: () => set((s) => ({ showControls: !s.showControls })),
   setShowMenu: (showMenu) => set({ showMenu }),
+  setWorldMapOpen: (worldMapOpen) => set({ worldMapOpen }),
+  toggleWorldMap: () => set((s) => ({ worldMapOpen: !s.worldMapOpen })),
   setDistrict: (district) =>
     set((s) =>
       s.district === district ? s : { district, districtFlashNonce: s.districtFlashNonce + 1 }
@@ -230,7 +236,7 @@ export const useHenziaStore = create<HenziaState>((set, get) => ({
   clearMissionBanner: () => set({ missionBanner: null }),
 
   setPublicServers: (publicServers) => set({ publicServers }),
-  joinRoom: (srv) => set({ activeServer: srv, roomCode: srv.code, screen: 'playing', showMenu: false }),
+  joinRoom: (srv) => set({ activeServer: srv, roomCode: srv.code, screen: 'playing', showMenu: false, worldMapOpen: false }),
   setOnlineStatus: (onlineConnected, onlineCount) => set({ onlineConnected, onlineCount }),
   setPingMs: (pingMs) => set({ pingMs }),
   setRemotePlayerIds: (remotePlayerIds) => set({ remotePlayerIds }),

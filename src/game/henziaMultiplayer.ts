@@ -66,6 +66,13 @@ export function connectHenziaRoom(server: ServerConfig) {
     useHenziaStore.getState().setRemotePlayerIds(Array.from(henziaRefs.remoteVehicles.keys()));
   };
 
+  let initialSyncSeen = false;
+  let resolveInitialSync: (() => void) | null = null;
+  const initialSyncPromise = new Promise<void>((res) => {
+    resolveInitialSync = res;
+  });
+
+  // Sticky First-Joiner Host election (clock-skew-proof: NEVER transfers on join; ONLY transfers when Host leaves!)
   ch.on('presence', { event: 'sync' }, () => {
     const raw = ch.presenceState<LobbyMember>();
     const members: LobbyMember[] = [];
@@ -76,23 +83,61 @@ export function connectHenziaRoom(server: ServerConfig) {
           id: entry.id || key,
           name: entry.name || 'Driver',
           accent: entry.accent || '#ffffff',
-          joinedAt: entry.joinedAt || Date.now(),
+          joinedAt: typeof entry.joinedAt === 'number' ? entry.joinedAt : Date.now(),
+          joinSeq: typeof entry.joinSeq === 'number' && entry.joinSeq > 0 ? entry.joinSeq : Number.MAX_SAFE_INTEGER,
         });
       }
     }
+    if (!initialSyncSeen) {
+      initialSyncSeen = true;
+      resolveInitialSync?.();
+    }
     const st = useGameStore.getState();
-    st.setLobbyMembers(members);
-    st.setOnlineStatus(true, Math.max(1, members.length));
-    useHenziaStore.getState().setOnlineStatus(true, Math.max(1, members.length));
+    if (members.length > 0) {
+      st.setLobbyMembers(members);
+      st.setOnlineStatus(true, Math.max(1, members.length));
+      useHenziaStore.getState().setOnlineStatus(true, Math.max(1, members.length));
+    }
 
     const updated = useGameStore.getState();
-    if (updated.hostId === updated.playerId && updated.activeServer.isPublic) {
-      void advertisePublicServer({
-        ...updated.activeServer,
-        gameId: 'henzia',
-        hostName: updated.playerName,
-        playerCount: Math.max(1, members.length),
+    if (updated.hostLocked && updated.hostId === updated.playerId && members.some((m) => m.id === updated.playerId)) {
+      const tenureMs = updated.hostConfirmedAt > 0 ? Math.round(performance.now() - updated.hostConfirmedAt) : 0;
+      ch.send({
+        type: 'broadcast',
+        event: 'host_sync',
+        payload: { hostId: updated.playerId, tenureMs },
       });
+      if (updated.activeServer.isPublic) {
+        void advertisePublicServer({
+          ...updated.activeServer,
+          gameId: 'henzia',
+          hostName: updated.playerName,
+          playerCount: Math.max(1, members.length),
+        });
+      }
+    }
+  });
+
+  ch.on('broadcast', { event: 'host_sync' }, ({ payload }) => {
+    if (typeof payload?.hostId === 'string') {
+      const yielded = useGameStore
+        .getState()
+        .applyAuthoritativeHost(payload.hostId, typeof payload.tenureMs === 'number' ? payload.tenureMs : 0);
+      if (yielded) {
+        const cur = useGameStore.getState();
+        const maxSeq = cur.lobbyMembers.reduce((mx, m) => Math.max(mx, m.joinSeq < 1_000_000 ? m.joinSeq : 1), 1);
+        if (cur.playerJoinSeq <= 1 && payload.hostId !== cur.playerId) {
+          const nextSeq = maxSeq + 1;
+          cur.setPlayerJoinSeq(nextSeq);
+          void ch.track({
+            id: cur.playerId,
+            name: cur.playerName,
+            accent: cur.playerAccent,
+            joinedAt: cur.playerJoinedAt,
+            joinSeq: nextSeq,
+          });
+        }
+      }
     }
   });
 
@@ -156,12 +201,33 @@ export function connectHenziaRoom(server: ServerConfig) {
 
   ch.subscribe(async (status) => {
     if (status === 'SUBSCRIBED') {
+      // Wait briefly (max 600ms, typically ~25ms) for initial room presence_state so newcomers always get joinSeq = max + 1!
+      await Promise.race([
+        initialSyncPromise,
+        new Promise<void>((res) => window.setTimeout(res, 600)),
+      ]);
+      if (worldChan !== ch) return;
+
+      const existingRaw = ch.presenceState<LobbyMember>();
+      let maxSeq = 0;
+      for (const k of Object.keys(existingRaw)) {
+        const e = existingRaw[k]?.[0];
+        if (e && typeof e.joinSeq === 'number' && e.joinSeq < 1_000_000) {
+          if (e.joinSeq > maxSeq) maxSeq = e.joinSeq;
+        } else if (e) {
+          maxSeq = Math.max(maxSeq, 1);
+        }
+      }
+      const myJoinSeq = maxSeq + 1;
+
       const cur = useGameStore.getState();
+      cur.setPlayerJoinSeq(myJoinSeq);
       await ch.track({
         id: cur.playerId,
         name: cur.playerName,
         accent: cur.playerAccent,
         joinedAt: cur.playerJoinedAt,
+        joinSeq: myJoinSeq,
       });
       cur.setOnlineStatus(true, Math.max(1, cur.lobbyMembers.length));
 
