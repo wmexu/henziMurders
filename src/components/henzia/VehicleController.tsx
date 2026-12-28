@@ -86,6 +86,22 @@ export function VehicleController() {
   const carGroupRef = useRef<THREE.Group>(null);
   const supercarRef = useRef<SupercarHandle>(null);
   const smokeInstRef = useRef<THREE.InstancedMesh>(null);
+  // Single persistent scene-level Hero Headlights + Nitro FX group (NEVER mounts/unmounts SpotLights -> ZERO 30s shader freezes!)
+  const heroFxGroupRef = useRef<THREE.Group>(null);
+  const heroHeadlightLRef = useRef<THREE.SpotLight>(null);
+  const heroHeadlightRRef = useRef<THREE.SpotLight>(null);
+  const heroTargetLRef = useRef<THREE.Object3D>(null);
+  const heroTargetRRef = useRef<THREE.Object3D>(null);
+  const heroNitroFlameRef = useRef<THREE.Group>(null);
+
+  useEffect(() => {
+    if (heroHeadlightLRef.current && heroTargetLRef.current) {
+      heroHeadlightLRef.current.target = heroTargetLRef.current;
+    }
+    if (heroHeadlightRRef.current && heroTargetRRef.current) {
+      heroHeadlightRRef.current.target = heroTargetRRef.current;
+    }
+  }, []);
 
   // Zero-rerender mutable Operative object read directly by OperativeAvatar.useFrame at 60+ FPS!
   const localOperativeRef = useRef({
@@ -128,7 +144,7 @@ export function VehicleController() {
   const [transScale, setTransScale] = useState(1.0);
   const transRef = useRef<{
     kind: 'none' | 'entering' | 'exiting';
-    targetKind: 'own_car' | 'parked_car' | 'friend_car' | 'friend_driver' | 'heli';
+    targetKind: 'own_car' | 'parked_car' | 'npc_car' | 'friend_car' | 'friend_driver' | 'heli';
     targetId: string | null;
     targetSeatIdx: number;
     t: number;
@@ -268,7 +284,7 @@ export function VehicleController() {
 
     // Helper: compute live world door & seat anchors for ANY vehicle (own Ferrari, parked AMG/Lambo/Porsche, friend Ferrari, or any Helicopter seat!)
     const computeLiveAnchors = (
-      tKind: 'own_car' | 'parked_car' | 'friend_car' | 'friend_driver' | 'heli',
+      tKind: 'own_car' | 'parked_car' | 'npc_car' | 'friend_car' | 'friend_driver' | 'heli',
       tId: string | null,
       seatIdx: number,
       outSeat: THREE.Vector3,
@@ -292,6 +308,24 @@ export function VehicleController() {
         const py = pc ? pc.y : henziaRefs.focusPos.y;
         const pz = pc ? pc.z : henziaRefs.focusPos.z;
         const yw = pc ? pc.yaw : henziaRefs.focusYaw;
+        const rx = Math.cos(yw);
+        const rz = -Math.sin(yw);
+        const fx = -Math.sin(yw);
+        const fz = -Math.cos(yw);
+        const [sx, sy, sz] = spec.seatDriver;
+        outSeat.set(px + rx * sx - fx * sz, py + sy, pz + rz * sx - fz * sz);
+        const sd = resolveWorldCollisions(px - rx * spec.doorOffsetX - fx * 0.14, pz - rz * spec.doorOffsetX - fz * 0.14, 0.52);
+        outDoor.set(sd.x, Math.max(0.05, sampleVisualSurface(sd.x, sd.z).y), sd.z);
+        return { vehicleYaw: yw, seatedClip: 'Drive', seatScale: 0.88 };
+      }
+      if (tKind === 'npc_car') {
+        const npcId = tId ? Number(tId) : -1;
+        const nc = henziaRefs.npcCars.find((item) => item.id === npcId) || null;
+        const spec = CAR_MODEL_SPECS[nc?.modelKey ?? 'g63'];
+        const px = nc ? nc.x : henziaRefs.focusPos.x;
+        const py = nc ? nc.y : henziaRefs.focusPos.y;
+        const pz = nc ? nc.z : henziaRefs.focusPos.z;
+        const yw = nc ? nc.yaw : henziaRefs.focusYaw;
         const rx = Math.cos(yw);
         const rz = -Math.sin(yw);
         const fx = -Math.sin(yw);
@@ -355,17 +389,24 @@ export function VehicleController() {
       return { vehicleYaw: yw, seatedClip: seatIdx === 0 ? 'HeliPilot' : 'PassengerSeat', seatScale: 0.84 };
     };
 
-    // A. EXIT FROM CURRENT CAR (Own Ferrari, Parked AMG/Lambo/Porsche, OR Friend's Ferrari as Driver!) -> full hinged left door exit!
+    // A. EXIT FROM CURRENT CAR (Own Ferrari, Parked Car, Stolen NPC Car, OR Friend's Ferrari!) -> full hinged left door exit!
     if (hz.mode === 'driving') {
       const tr = transRef.current;
+      const isNpcDrive = Boolean(hz.activeRideTargetId?.startsWith('npc:'));
       const isFriendDrive = Boolean(hz.activeRideTargetId?.startsWith('friend:'));
-      const isParked = Boolean(hz.activeRideTargetId && !isFriendDrive);
-      const tKind: 'own_car' | 'parked_car' | 'friend_driver' = isFriendDrive
+      const isParked = Boolean(hz.activeRideTargetId && !isFriendDrive && !isNpcDrive);
+      const tKind: 'own_car' | 'parked_car' | 'npc_car' | 'friend_driver' = isNpcDrive
+        ? 'npc_car'
+        : isFriendDrive
         ? 'friend_driver'
         : isParked
         ? 'parked_car'
         : 'own_car';
-      const cleanId = isFriendDrive ? hz.activeRideTargetId!.slice(7) : hz.activeRideTargetId;
+      const cleanId = isNpcDrive
+        ? hz.activeRideTargetId!.slice(4)
+        : isFriendDrive
+        ? hz.activeRideTargetId!.slice(7)
+        : hz.activeRideTargetId;
       const info = computeLiveAnchors(tKind, cleanId, 0, tr.seatPos, tr.doorPos);
       tr.kind = 'exiting';
       tr.targetKind = tKind;
@@ -468,6 +509,7 @@ export function VehicleController() {
     type Candidate =
       | { kind: 'own_car'; dist: number }
       | { kind: 'parked_car'; dist: number; carId: string }
+      | { kind: 'npc_car'; dist: number; npcId: string }
       | { kind: 'friend_driver'; dist: number; friendId: string }
       | { kind: 'friend_car'; dist: number; friendId: string }
       | { kind: 'heli'; dist: number; heliId: string; seatIdx: number };
@@ -483,8 +525,17 @@ export function VehicleController() {
     for (let i = 0; i < henziaRefs.parkedCars.length; i++) {
       const pc = henziaRefs.parkedCars[i];
       const dParked = Math.hypot(fx - pc.x, fz - pc.z);
-      if (dParked <= 4.6 && (!best || dParked < best.dist)) {
+      if (dParked <= 4.8 && (!best || dParked < best.dist)) {
         best = { kind: 'parked_car', dist: dParked, carId: pc.id };
+      }
+    }
+
+    // Check ALL 16 Live NPC Traffic Cars (steal ANY bot car right off the street with `F`!)
+    for (let i = 0; i < henziaRefs.npcCars.length; i++) {
+      const nc = henziaRefs.npcCars[i];
+      const dNpc = Math.hypot(fx - nc.x, fz - nc.z);
+      if (dNpc <= 5.0 && (!best || dNpc < best.dist)) {
+        best = { kind: 'npc_car', dist: dNpc, npcId: String(nc.id) };
       }
     }
 
@@ -528,9 +579,22 @@ export function VehicleController() {
     if (!best) return; // Far from any vehicle -> F does NOTHING!
 
     const tKind = best.kind;
+    if (best.kind === 'npc_car') {
+      const nc = henziaRefs.npcCars.find((item) => item.id === Number(best!.kind === 'npc_car' ? best!.npcId : -1));
+      if (nc) {
+        nc.stolenByLocal = true;
+        nc.speed = 0;
+        nc.kx = 0;
+        nc.kz = 0;
+        nc.spinVel = 0;
+        nc.stunTimer = 0;
+      }
+    }
     const tId =
       best.kind === 'parked_car'
         ? best.carId
+        : best.kind === 'npc_car'
+        ? best.npcId
         : best.kind === 'friend_car' || best.kind === 'friend_driver'
         ? best.friendId
         : best.kind === 'heli'
@@ -623,6 +687,7 @@ export function VehicleController() {
     const clearAllKeys = () => {
       keys.current = {};
       isDraggingLook.current = false;
+      henziaAudio.setHorn(false);
     };
 
     const lockEscapeKeyboard = () => {
@@ -1121,6 +1186,31 @@ export function VehicleController() {
           },
         };
       }
+      if (tr.targetKind === 'npc_car') {
+        const npcId = tr.targetId ? Number(tr.targetId) : -1;
+        const nc = henziaRefs.npcCars.find((item) => item.id === npcId) || null;
+        const spec = CAR_MODEL_SPECS[nc?.modelKey ?? 'g63'];
+        const px = nc ? nc.x : henziaRefs.focusPos.x;
+        const py = nc ? nc.y : henziaRefs.focusPos.y;
+        const pz = nc ? nc.z : henziaRefs.focusPos.z;
+        const yw = nc ? nc.yaw : henziaRefs.focusYaw;
+        const rx = Math.cos(yw);
+        const rz = -Math.sin(yw);
+        const fx = -Math.sin(yw);
+        const fz = -Math.cos(yw);
+        const [sx, sy, sz] = spec.seatDriver;
+        tr.seatPos.set(px + rx * sx - fx * sz, py + sy, pz + rz * sx - fz * sz);
+        const so = resolveWorldCollisions(px - rx * spec.doorOffsetX - fx * 0.14, pz - rz * spec.doorOffsetX - fz * 0.14, 0.52);
+        tr.doorPos.set(so.x, Math.max(0.05, sampleVisualSurface(so.x, so.z).y), so.z);
+        return {
+          vehYaw: yw,
+          seatedClip: 'Drive',
+          targetScale: 0.88,
+          applyDoor: (v) => {
+            if (nc) nc.doorOpen = v;
+          },
+        };
+      }
       if (tr.targetKind === 'friend_driver') {
         const rv = tr.targetId ? henziaRefs.remoteVehicles.get(tr.targetId) : null;
         const cx = rv ? rv.carX : henziaRefs.focusPos.x;
@@ -1215,7 +1305,12 @@ export function VehicleController() {
       if (!tr.closeSfxPlayed && tr.t >= 1.12) {
         tr.closeSfxPlayed = true;
         henziaAudio.playDoorClose();
-        if (tr.targetKind === 'own_car' || tr.targetKind === 'parked_car' || tr.targetKind === 'friend_driver') {
+        if (
+          tr.targetKind === 'own_car' ||
+          tr.targetKind === 'parked_car' ||
+          tr.targetKind === 'npc_car' ||
+          tr.targetKind === 'friend_driver'
+        ) {
           henziaAudio.playIgnitionBark();
         }
       }
@@ -1258,6 +1353,8 @@ export function VehicleController() {
           hz.setMode('car_passenger', tr.targetId, 1);
         } else if (tr.targetKind === 'friend_driver' && tr.targetId && hz.mode !== 'driving') {
           hz.setMode('driving', `friend:${tr.targetId}`, 0);
+        } else if (tr.targetKind === 'npc_car' && tr.targetId && hz.mode !== 'driving') {
+          hz.setMode('driving', `npc:${tr.targetId}`, 0);
         } else if (tr.targetKind === 'parked_car' && hz.mode !== 'driving') {
           hz.setMode('driving', tr.targetId, 0);
         } else if (tr.targetKind === 'heli' && hz.mode === 'on_foot') {
@@ -1282,6 +1379,16 @@ export function VehicleController() {
           camYawRef.current = henziaRefs.carYaw;
           camPitchRef.current = -0.14;
           hz.setMode('driving', null, 0);
+        } else if (doneKind === 'npc_car' && doneId) {
+          const nc = henziaRefs.npcCars.find((item) => item.id === Number(doneId));
+          if (nc) nc.stolenByLocal = true;
+          henziaRefs.activeCarId = `npc:${doneId}`;
+          henziaRefs.activeCarModelKey = nc?.modelKey ?? 'g63';
+          henziaRefs.speedMs = 0;
+          henziaRefs.carVel.set(0, 0, 0);
+          camYawRef.current = nc?.yaw ?? info.vehYaw;
+          camPitchRef.current = -0.14;
+          hz.setMode('driving', `npc:${doneId}`, 0);
         } else if (doneKind === 'friend_driver' && doneId) {
           const fr = henziaRefs.remoteVehicles.get(doneId);
           henziaRefs.activeCarId = `friend:${doneId}`;
@@ -1401,21 +1508,32 @@ export function VehicleController() {
         const pc = henziaRefs.parkedCars[i];
         if (pc.doorOpen > 0.001) pc.doorOpen = Math.max(0, pc.doorOpen - dt * 4);
       }
+      for (let i = 0; i < henziaRefs.npcCars.length; i++) {
+        const nc = henziaRefs.npcCars[i];
+        if (nc.doorOpen > 0.001) nc.doorOpen = Math.max(0, nc.doorOpen - dt * 4);
+      }
     }
 
-    // Active Driven Car Target (Own Ferrari, Parked G63/Aventador/Porsche918, OR Friend's Empty Ferrari!)
+    // Active Driven Car Target (Own Ferrari, Parked Car, Stolen NPC Car, OR Friend's Empty Ferrari!)
+    const activeNpcCarId =
+      hz.mode === 'driving' && hz.activeRideTargetId?.startsWith('npc:') ? Number(hz.activeRideTargetId.slice(4)) : -1;
+    const activeNpcCar = activeNpcCarId >= 0 ? henziaRefs.npcCars.find((c) => c.id === activeNpcCarId) || null : null;
     const activeFriendCarId =
       hz.mode === 'driving' && hz.activeRideTargetId?.startsWith('friend:') ? hz.activeRideTargetId.slice(7) : null;
     const activeFriendCar = activeFriendCarId ? henziaRefs.remoteVehicles.get(activeFriendCarId) || null : null;
     const activeParked =
-      hz.mode === 'driving' && hz.activeRideTargetId && !activeFriendCarId
+      hz.mode === 'driving' && hz.activeRideTargetId && !activeFriendCarId && activeNpcCarId < 0
         ? henziaRefs.parkedCars.find((c) => c.id === hz.activeRideTargetId) || null
         : null;
-    const activeWheelRadius = activeParked ? CAR_MODEL_SPECS[activeParked.modelKey].wheelRadius : WHEEL_RADIUS;
-    const drivePosX = activeFriendCar ? activeFriendCar.carX : activeParked ? activeParked.x : henziaRefs.carPos.x;
-    const drivePosY = activeFriendCar ? activeFriendCar.carY : activeParked ? activeParked.y : henziaRefs.carPos.y;
-    const drivePosZ = activeFriendCar ? activeFriendCar.carZ : activeParked ? activeParked.z : henziaRefs.carPos.z;
-    let driveYaw = activeFriendCar ? activeFriendCar.carYaw : activeParked ? activeParked.yaw : henziaRefs.carYaw;
+    const activeWheelRadius = activeNpcCar
+      ? CAR_MODEL_SPECS[activeNpcCar.modelKey].wheelRadius
+      : activeParked
+      ? CAR_MODEL_SPECS[activeParked.modelKey].wheelRadius
+      : WHEEL_RADIUS;
+    const drivePosX = activeNpcCar ? activeNpcCar.x : activeFriendCar ? activeFriendCar.carX : activeParked ? activeParked.x : henziaRefs.carPos.x;
+    const drivePosY = activeNpcCar ? activeNpcCar.y : activeFriendCar ? activeFriendCar.carY : activeParked ? activeParked.y : henziaRefs.carPos.y;
+    const drivePosZ = activeNpcCar ? activeNpcCar.z : activeFriendCar ? activeFriendCar.carZ : activeParked ? activeParked.z : henziaRefs.carPos.z;
+    let driveYaw = activeNpcCar ? activeNpcCar.yaw : activeFriendCar ? activeFriendCar.carYaw : activeParked ? activeParked.yaw : henziaRefs.carYaw;
 
     // 1. Snappy, Fast Front-Wheel Steering Rack (responsive lock-to-lock, zero sluggish lag!)
     const maxSteerVisual = 0.56 * (1.0 - Math.min(0.56, absSpeed / 105));
@@ -1469,7 +1587,8 @@ export function VehicleController() {
     if (hz.mode === 'driving' && cameraMode === 'fps') {
       camYawRef.current += yawDelta;
     }
-    if (activeFriendCar) activeFriendCar.carYaw = driveYaw;
+    if (activeNpcCar) activeNpcCar.yaw = driveYaw;
+    else if (activeFriendCar) activeFriendCar.carYaw = driveYaw;
     else if (activeParked) activeParked.yaw = driveYaw;
     else henziaRefs.carYaw = driveYaw;
 
@@ -1509,7 +1628,7 @@ export function VehicleController() {
     // 2A-CRASH. EXACT 2D SAT OBB-VS-OBB CAR COLLISIONS (ZERO FPS LOSS!)
     //           Real bumper-to-bumper & door-to-door physical bounding boxes for ALL 4 models!
     // ------------------------------------------------------------------------
-    const myModelKey = activeParked ? activeParked.modelKey : 'ferrari';
+    const myModelKey = activeNpcCar ? activeNpcCar.modelKey : activeParked ? activeParked.modelKey : 'ferrari';
     const myDims = CAR_COLLIDER_DIMS[myModelKey] ?? CAR_COLLIDER_DIMS.ferrari;
 
     if (hz.mode === 'driving') {
@@ -1527,9 +1646,10 @@ export function VehicleController() {
         }
       };
 
-      // 1) Exact OBB-vs-OBB collisions against ALL 16 Live NPC Traffic Cars
+      // 1) Exact OBB-vs-OBB collisions against ALL 16 Live NPC Traffic Cars (skip if currently driving THIS npc car!)
       for (let i = 0; i < henziaRefs.npcCars.length; i++) {
         const npc = henziaRefs.npcCars[i];
+        if (activeNpcCar && npc.id === activeNpcCar.id) continue;
         const oDims = CAR_COLLIDER_DIMS[npc.modelKey] ?? CAR_COLLIDER_DIMS.ferrari;
         const hit = resolveOBBCollision2D(
           nextCarX, nextCarZ, driveYaw, myDims.hw, myDims.hl,
@@ -1598,7 +1718,7 @@ export function VehicleController() {
           }
         }
       }
-      if (activeParked || activeFriendCar) {
+      if (activeParked || activeFriendCar || activeNpcCar) {
         const fDims = CAR_COLLIDER_DIMS.ferrari;
         const hit = resolveOBBCollision2D(
           nextCarX, nextCarZ, driveYaw, myDims.hw, myDims.hl,
@@ -1615,7 +1735,10 @@ export function VehicleController() {
       }
     }
 
-    if (activeFriendCar) {
+    if (activeNpcCar) {
+      activeNpcCar.x = nextCarX;
+      activeNpcCar.z = nextCarZ;
+    } else if (activeFriendCar) {
       activeFriendCar.carX = nextCarX;
       activeFriendCar.carZ = nextCarZ;
     } else if (activeParked) {
@@ -1701,7 +1824,11 @@ export function VehicleController() {
         ? requiredY
         : Math.max(requiredY - 0.005, THREE.MathUtils.lerp(drivePosY, requiredY, Math.min(1, dt * 16)));
 
-    if (activeFriendCar) {
+    if (activeNpcCar) {
+      activeNpcCar.y = nextCarY;
+      activeNpcCar.wheelSpin -= (speed * dt) / activeWheelRadius;
+      activeNpcCar.speed = speed;
+    } else if (activeFriendCar) {
       activeFriendCar.carY = nextCarY;
       activeFriendCar.wheelSpin -= (speed * dt) / activeWheelRadius;
       activeFriendCar.speed = speed;
@@ -1789,7 +1916,15 @@ export function VehicleController() {
 
     const liveLightsOn = headlightsOn && (hz.timeOfDay === 'night' || henziaRefs.liveAtmo.nightWeight > 0.35);
 
-    if (activeFriendCar) {
+    if (activeNpcCar) {
+      activeNpcCar.steerAngle = henziaRefs.steerAngle;
+      activeNpcCar.steeringWheelRad = henziaRefs.steeringWheelRad;
+      activeNpcCar.braking = braking;
+      activeNpcCar.reversing = reversing;
+      activeNpcCar.lightsOn = liveLightsOn;
+      activeNpcCar.pitchShock = smoothPitchRef.current;
+      activeNpcCar.roll = smoothRollRef.current;
+    } else if (activeFriendCar) {
       activeFriendCar.steer = henziaRefs.steerAngle;
       activeFriendCar.steeringWheelRad = henziaRefs.steeringWheelRad;
       activeFriendCar.braking = braking;
@@ -1797,7 +1932,6 @@ export function VehicleController() {
       activeFriendCar.pitch = smoothPitchRef.current;
       activeFriendCar.roll = smoothRollRef.current;
     } else if (activeParked) {
-      // Feed 100% identical Ferrari telemetry straight into the driven AMG G63 / Aventador / Porsche 918!
       activeParked.steerAngle = henziaRefs.steerAngle;
       activeParked.steeringWheelRad = henziaRefs.steeringWheelRad;
       activeParked.braking = braking;
@@ -1811,6 +1945,22 @@ export function VehicleController() {
       carGroupRef.current.quaternion.copy(tmpCarQuat);
     }
 
+    // Update single persistent scene-level Hero Headlights + Nitro FX (ZERO runtime light mounting -> 0ms lag!)
+    if (heroFxGroupRef.current) {
+      heroFxGroupRef.current.position.set(nextCarX, nextCarY, nextCarZ);
+      heroFxGroupRef.current.rotation.set(smoothPitchRef.current, driveYaw, smoothRollRef.current, 'YXZ');
+      const spotInt = hz.mode === 'driving' && liveLightsOn ? 44 : 0;
+      if (heroHeadlightLRef.current) heroHeadlightLRef.current.intensity = spotInt;
+      if (heroHeadlightRRef.current) heroHeadlightRRef.current.intensity = spotInt;
+      if (heroNitroFlameRef.current) {
+        const showNitro = hz.mode === 'driving' && nitroActive;
+        heroNitroFlameRef.current.visible = showNitro;
+        if (showNitro) {
+          heroNitroFlameRef.current.scale.set(1, 1, 0.85 + Math.random() * 0.45);
+        }
+      }
+    }
+
     // Check if any online friend is opening OUR Ferrari's right-hand passenger door!
     let myPassDoorR = 0;
     for (const rv of henziaRefs.remoteVehicles.values()) {
@@ -1820,7 +1970,7 @@ export function VehicleController() {
     }
     henziaRefs.doorOpenR = myPassDoorR;
 
-    const drivingOtherCar = Boolean(activeParked || activeFriendCar);
+    const drivingOtherCar = Boolean(activeParked || activeFriendCar || activeNpcCar);
     supercarRef.current?.setTelemetry({
       steerAngle: drivingOtherCar ? 0 : henziaRefs.steerAngle,
       steeringWheelRad: drivingOtherCar ? 0 : henziaRefs.steeringWheelRad,
@@ -1835,6 +1985,10 @@ export function VehicleController() {
       roll: drivingOtherCar ? 0 : smoothRollRef.current,
       suspensionY: 0,
     });
+
+    // Real hold/tap Car Horn (`H` key) on ALL cars (Ferrari, G63, Aventador, Porsche 918, NPC & Friends' cars!)
+    const hornHeld = Boolean(drivingActive && k.KeyH);
+    henziaAudio.setHorn(hornHeld, myModelKey === 'g63');
 
     const distToCar = hz.mode === 'driving' ? 0 : henziaRefs.focusPos.distanceTo(henziaRefs.carPos);
     henziaAudio.update(
@@ -2153,7 +2307,10 @@ export function VehicleController() {
 
     // Update universal focus point (used by Terrain Streamer, Shadow Tracker, Ocean, Sky, Minimap, Multiplayer!)
     if (hz.mode === 'driving') {
-      if (activeFriendCar) {
+      if (activeNpcCar) {
+        henziaRefs.focusPos.set(activeNpcCar.x, activeNpcCar.y, activeNpcCar.z);
+        henziaRefs.focusYaw = activeNpcCar.yaw;
+      } else if (activeFriendCar) {
         henziaRefs.focusPos.set(activeFriendCar.carX, activeFriendCar.carY, activeFriendCar.carZ);
         henziaRefs.focusYaw = activeFriendCar.carYaw;
       } else if (activeParked) {
@@ -2259,7 +2416,7 @@ export function VehicleController() {
       if (cameraMode === 'fps') {
         // TRUE GTA V/VI FIRST-PERSON COCKPIT EYE CAMERA (uses exact per-car seat coords so Ferrari, G63, Aventador & Porsche 918
         // ALL sit at true human eye height looking right over the spinning steering wheel & hood — ZERO dashboard clipping!)
-        const activeModelKey = activeParked ? activeParked.modelKey : 'ferrari';
+        const activeModelKey = activeNpcCar ? activeNpcCar.modelKey : activeParked ? activeParked.modelKey : 'ferrari';
         const carSpec = CAR_MODEL_SPECS[activeModelKey];
         const seatArr = hz.mode === 'car_passenger' ? carSpec.seatPass : carSpec.seatDriver;
         const cRightX = Math.cos(targetCarYaw);
@@ -2467,6 +2624,40 @@ export function VehicleController() {
           />
         </Suspense>
       )}
+
+      {/* Single Persistent Scene-Level Hero Headlights & Nitro Flames (0 shader recompiles when switching cars!) */}
+      <group ref={heroFxGroupRef}>
+        <spotLight
+          ref={heroHeadlightLRef}
+          position={[-0.74, 0.78, -2.15]}
+          angle={0.62}
+          penumbra={0.85}
+          distance={76}
+          decay={1.55}
+          intensity={0}
+          color="#ffeed8"
+        />
+        <spotLight
+          ref={heroHeadlightRRef}
+          position={[0.74, 0.78, -2.15]}
+          angle={0.62}
+          penumbra={0.85}
+          distance={76}
+          decay={1.55}
+          intensity={0}
+          color="#ffeed8"
+        />
+        <object3D ref={heroTargetLRef} position={[-1.8, -0.55, -42]} />
+        <object3D ref={heroTargetRRef} position={[1.8, -0.55, -42]} />
+        <group ref={heroNitroFlameRef} position={[0, 0.36, 2.32]} visible={false}>
+          {[-0.12, 0, 0.12].map((ex, i) => (
+            <mesh key={i} position={[ex, 0, 0.38]} rotation={[Math.PI * 0.5, 0, 0]}>
+              <coneGeometry args={[0.075, 0.85, 10]} />
+              <meshBasicMaterial color="#38bdf8" transparent opacity={0.88} toneMapped={false} />
+            </mesh>
+          ))}
+        </group>
+      </group>
 
       {/* Rear Tire Drift Smoke Pool */}
       <instancedMesh ref={smokeInstRef} args={[undefined, undefined, SMOKE_COUNT]} frustumCulled={false}>

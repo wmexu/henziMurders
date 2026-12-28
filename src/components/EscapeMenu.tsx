@@ -34,7 +34,8 @@ const HENZIA_CONTROLS_HELP = [
   { keys: 'C', action: 'Crouch (On Foot)' },
   { keys: 'V', action: 'Switch First / Third Person' },
   { keys: 'L', action: 'Toggle Headlights' },
-  { keys: 'T', action: 'Cycle Time of Day' },
+  { keys: 'H', action: 'Car Horn (Tap / Hold)' },
+  { keys: 'T', action: 'Cycle Time of Day (Host)' },
   { keys: 'G', action: 'Free Cursor / Lock Cursor' },
   { keys: 'Esc', action: 'Open / Close Menu' },
 ];

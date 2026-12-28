@@ -114,6 +114,13 @@ class HenziaAudioEngine {
   private crashHeavyBuffer: AudioBuffer | null = null;
   private crashGlassBuffer: AudioBuffer | null = null;
   private explosionBuffer: AudioBuffer | null = null;
+  // Real recorded car horn AudioBuffers + live tap/hold loop node!
+  private hornSportBuffer: AudioBuffer | null = null;
+  private hornDeepBuffer: AudioBuffer | null = null;
+  private hornSource: AudioBufferSourceNode | null = null;
+  private hornGain: GainNode | null = null;
+  private hornActive = false;
+  private hornStartedAt = 0;
 
   private started = false;
   private stopped = false;
@@ -143,6 +150,7 @@ class HenziaAudioEngine {
 
   public stop() {
     this.stopped = true;
+    this.setHorn(false);
     if (this.masterGain && this.ctx) {
       this.masterGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.04);
     }
@@ -766,16 +774,94 @@ class HenziaAudioEngine {
         return null;
       }
     };
-    const [light, heavy, glass, exp] = await Promise.all([
+    const [light, heavy, glass, exp, hornSport, hornDeep] = await Promise.all([
       fetchBuf('/audio/car_crash_light.mp3'),
       fetchBuf('/audio/car_crash_heavy.mp3'),
       fetchBuf('/audio/car_glass.mp3'),
       fetchBuf('/audio/explosion.mp3'),
+      fetchBuf('/audio/car_horn.mp3'),
+      fetchBuf('/audio/car_horn_deep.mp3'),
     ]);
     if (light) this.crashLightBuffer = light;
     if (heavy) this.crashHeavyBuffer = heavy;
     if (glass) this.crashGlassBuffer = glass;
     if (exp) this.explosionBuffer = exp;
+    if (hornSport) this.hornSportBuffer = hornSport;
+    if (hornDeep) this.hornDeepBuffer = hornDeep;
+  }
+
+  /**
+   * Real recorded car horn (`H` key): supports BOTH short tap ("BEEP!") and continuous hold ("BEEEEEP!")!
+   * Uses steady-state sustain loop region inside the recorded horn sample with crisp 15ms attack & 70ms release.
+   */
+  public setHorn(active: boolean, deepTone = false) {
+    if (!this.ctx || !this.masterGain || this.muted || this.stopped) {
+      active = false;
+    }
+    if (active === this.hornActive) return;
+
+    const ctx = this.ctx;
+    if (!ctx || !this.masterGain) {
+      this.hornActive = false;
+      return;
+    }
+
+    const now = ctx.currentTime;
+
+    if (active) {
+      const buf = deepTone ? (this.hornDeepBuffer ?? this.hornSportBuffer) : (this.hornSportBuffer ?? this.hornDeepBuffer);
+      if (!buf) return;
+      // Stop any previous fading tail cleanly
+      if (this.hornSource) {
+        try {
+          this.hornSource.stop(now + 0.01);
+        } catch {
+          // ignore
+        }
+        this.hornSource = null;
+      }
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+      src.playbackRate.value = deepTone ? 0.94 : 1.06;
+      // Loop smoothly across the steady middle tone of the real recorded horn so holding H sustains cleanly!
+      if (buf.duration > 0.35) {
+        src.loop = true;
+        src.loopStart = Math.min(0.14, buf.duration * 0.22);
+        src.loopEnd = Math.max(src.loopStart + 0.14, buf.duration * 0.72);
+      }
+
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.001, now);
+      g.gain.linearRampToValueAtTime(0.72, now + 0.016);
+
+      src.connect(g);
+      g.connect(this.masterGain);
+      src.start(now, Math.min(0.04, buf.duration * 0.05));
+
+      this.hornSource = src;
+      this.hornGain = g;
+      this.hornActive = true;
+      this.hornStartedAt = now;
+    } else {
+      this.hornActive = false;
+      const src = this.hornSource;
+      const g = this.hornGain;
+      this.hornSource = null;
+      this.hornGain = null;
+      if (src && g) {
+        // Ensure even an instant short tap on H sounds like a crisp 135ms honk before smooth 75ms release!
+        const minHonkEnd = Math.max(now, this.hornStartedAt + 0.135);
+        g.gain.cancelScheduledValues(now);
+        g.gain.setValueAtTime(Math.max(0.001, g.gain.value), now);
+        g.gain.setValueAtTime(0.72, minHonkEnd);
+        g.gain.exponentialRampToValueAtTime(0.001, minHonkEnd + 0.075);
+        try {
+          src.stop(minHonkEnd + 0.085);
+        } catch {
+          // ignore
+        }
+      }
+    }
   }
 
   /** Real studio-recorded metallic vehicle-to-vehicle crash impact + glass shatter at high impact! */

@@ -121,17 +121,11 @@ const LOCAL_Y_AXIS = new THREE.Vector3(0, 1, 0);
  * - Dual Hinged Front Doors (`door_fl`, `door_fr`) swinging outward 60 deg during boarding/exiting!
  */
 export const HenziaSupercar = forwardRef<SupercarHandle, HenziaSupercarProps>(function HenziaSupercar(
-  { modelKey = 'ferrari', paintHex, metalness = 0.84, roughness = 0.14, isHero = false, castShadows = true, scale = 1.0 },
+  { modelKey = 'ferrari', paintHex, metalness = 0.84, roughness = 0.14, castShadows = true, scale = 1.0 },
   ref
 ) {
   const spec = CAR_MODEL_SPECS[modelKey] ?? CAR_MODEL_SPECS.ferrari;
   const gltf = useGLTF(spec.url, '/draco/');
-  const fxTiltRef = useRef<THREE.Group>(null);
-  const nitroFlameRef = useRef<THREE.Group>(null);
-  const headlightLRef = useRef<THREE.SpotLight>(null);
-  const headlightRRef = useRef<THREE.SpotLight>(null);
-  const targetLRef = useRef<THREE.Object3D>(null);
-  const targetRRef = useRef<THREE.Object3D>(null);
   const steerSpinQuatRef = useRef(new THREE.Quaternion());
 
   const rig = useMemo(() => {
@@ -312,16 +306,6 @@ export const HenziaSupercar = forwardRef<SupercarHandle, HenziaSupercarProps>(fu
     rig.bodyMat.roughness = roughness;
   }, [paintHex, metalness, roughness, rig]);
 
-  useEffect(() => {
-    if (!isHero) return;
-    if (headlightLRef.current && targetLRef.current) {
-      headlightLRef.current.target = targetLRef.current;
-    }
-    if (headlightRRef.current && targetRRef.current) {
-      headlightRRef.current.target = targetRRef.current;
-    }
-  }, [isHero]);
-
   useImperativeHandle(
     ref,
     () => ({
@@ -366,10 +350,6 @@ export const HenziaSupercar = forwardRef<SupercarHandle, HenziaSupercarProps>(fu
 
         rig.chassisPivot.rotation.x = pitch;
         rig.chassisPivot.rotation.z = roll;
-        if (fxTiltRef.current) {
-          fxTiltRef.current.rotation.x = pitch;
-          fxTiltRef.current.rotation.z = roll;
-        }
 
         if (reversing) {
           rig.taillightMat.emissive.set('#ffffff');
@@ -382,22 +362,10 @@ export const HenziaSupercar = forwardRef<SupercarHandle, HenziaSupercarProps>(fu
           rig.taillightMat.emissiveIntensity = lightsOn ? 2.4 : 0.4;
         }
         rig.headlightMat.emissiveIntensity = lightsOn ? 6.2 : 0.25;
-
-        if (isHero) {
-          const spotInt = lightsOn ? 44 : 0;
-          if (headlightLRef.current) headlightLRef.current.intensity = spotInt;
-          if (headlightRRef.current) headlightRRef.current.intensity = spotInt;
-          if (nitroFlameRef.current) {
-            nitroFlameRef.current.visible = nitroActive;
-            if (nitroActive) {
-              const pulse = 0.85 + Math.random() * 0.45;
-              nitroFlameRef.current.scale.set(1, 1, pulse);
-            }
-          }
-        }
+        void nitroActive;
       },
     }),
-    [rig, isHero]
+    [rig]
   );
 
   const underShadowTex = useMemo(() => {
@@ -421,42 +389,6 @@ export const HenziaSupercar = forwardRef<SupercarHandle, HenziaSupercarProps>(fu
         <meshBasicMaterial map={underShadowTex} transparent depthWrite={false} opacity={0.85} />
       </mesh>
       <primitive object={rig.scene} />
-
-      {isHero && (
-        <group ref={fxTiltRef}>
-          <spotLight
-            ref={headlightLRef}
-            position={[-spec.headlightPos[0], spec.headlightPos[1], spec.headlightPos[2]]}
-            angle={0.62}
-            penumbra={0.85}
-            distance={76}
-            decay={1.55}
-            intensity={44}
-            color="#ffeed8"
-          />
-          <spotLight
-            ref={headlightRRef}
-            position={[spec.headlightPos[0], spec.headlightPos[1], spec.headlightPos[2]]}
-            angle={0.62}
-            penumbra={0.85}
-            distance={76}
-            decay={1.55}
-            intensity={44}
-            color="#ffeed8"
-          />
-          <object3D ref={targetLRef} position={[-1.8, -0.55, -42]} />
-          <object3D ref={targetRRef} position={[1.8, -0.55, -42]} />
-
-          <group ref={nitroFlameRef} position={[0, spec.exhaustY, spec.exhaustZ]} visible={false}>
-            {[-0.12, 0, 0.12].map((ex, i) => (
-              <mesh key={i} position={[ex, 0, 0.38]} rotation={[Math.PI * 0.5, 0, 0]}>
-                <coneGeometry args={[0.075, 0.85, 10]} />
-                <meshBasicMaterial color="#38bdf8" transparent opacity={0.88} toneMapped={false} />
-              </mesh>
-            ))}
-          </group>
-        </group>
-      )}
     </group>
   );
 });

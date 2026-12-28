@@ -93,7 +93,7 @@ function ParkedCarUnit({ index }: { index: number }) {
         paintHex={init.paintHex}
         metalness={init.metalness}
         roughness={init.roughness}
-        isHero={isLocalDrivingThis}
+        isHero={false}
       />
 
       {/* Real Human Driver seated cleanly inside G63 / Aventador / Porsche 918 gripping its ±450° steering wheel! */}

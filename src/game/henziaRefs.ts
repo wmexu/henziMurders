@@ -82,6 +82,13 @@ export interface NpcCarLive {
   targetSpeed: number;
   wheelSpin: number;
   braking: boolean;
+  reversing: boolean;
+  steerAngle: number;
+  steeringWheelRad: number;
+  doorOpen: number;
+  lightsOn: boolean;
+  roll: number;
+  stolenByLocal: boolean;
   // Knockback / crash impulse physics state when hit by player or friend!
   kx: number;
   kz: number;
