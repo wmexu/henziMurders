@@ -17,7 +17,16 @@ import {
   ServerConfig,
   ThrownKnife,
 } from './types';
-import { BOT_NAMES, COIN_SPAWNS, FIRE_SPAWN_POINTS, SPAWN_POINTS, SUIT_ACCENTS, WAYPOINTS } from './mapData';
+import {
+  BOT_NAMES,
+  COIN_SPAWNS,
+  FIRE_SPAWN_POINTS,
+  SPAWN_POINTS,
+  SUIT_ACCENTS,
+  WAYPOINTS,
+  findNearestWaypoint,
+  findNextWaypointBFS,
+} from './mapData';
 import { soundEngine } from './sound';
 
 export interface LobbyMember {
@@ -184,8 +193,11 @@ interface GameStore {
   updateBots: (
     dt: number,
     callbacks?: {
+      hasLineOfSight?: (ax: number, az: number, bx: number, bz: number) => boolean;
+      isStepBlocked?: (ax: number, az: number, dirX: number, dirZ: number, checkDist?: number) => boolean;
       onBotShot?: (from: [number, number, number], to: [number, number, number]) => void;
       onBotElimination?: (targetId: string, killerName: string, method: 'knife' | 'gun') => void;
+      onBotGunPickup?: (pickerId: string, pickerName: string) => void;
       onRoundOver?: (winner: 'innocents' | 'murderer', reason: string, stats: RoundStatRow[]) => void;
     }
   ) => void;
@@ -824,7 +836,11 @@ export const useGameStore = create<GameStore>((set, get) => ({
         accessory: ACCESSORY_CYCLE[botSlot % ACCESSORY_CYCLE.length],
         suitAccent: SUIT_ACCENTS[(i + 1) % SUIT_ACCENTS.length],
         targetWaypoint: bestWp,
-        attackCooldown: 7.0 + Math.random() * 4,
+        attackCooldown: 5.5 + Math.random() * 3,
+        aimTimer: 0,
+        shotsFired: 0,
+        pauseTimer: Math.random() * 1.5,
+        knownMurdererUntil: 0,
         swingAnim: 0,
         survivedSec: 0,
       };
@@ -1393,10 +1409,35 @@ export const useGameStore = create<GameStore>((set, get) => ({
     if (s.phase !== 'playing' && s.phase !== 'disco_lobby') return;
     if (s.onlineConnected && s.hostId !== s.playerId) return;
 
+    const hasBotLineOfSight = callbacks?.hasLineOfSight ?? (() => true);
+    const isBotStepBlocked = callbacks?.isStepBlocked ?? (() => false);
+
+    const now = performance.now();
     let changed = false;
     const ops = s.operatives.map((op) => ({ ...op }));
     const pendingShots: Array<{ from: [number, number, number]; to: [number, number, number] }> = [];
     const pendingKills: Array<{ targetId: string; killerName: string; method: 'knife' | 'gun' }> = [];
+    let pendingGunPicker: { id: string; name: string } | null = null;
+
+    // Locate the active Murderer once for Sheriff & Innocent LOS/flee decisions
+    const murdererOp = ops.find((o) => o.alive && o.role === 'murderer') || null;
+    const murdererIsLocal = s.playerAlive && s.playerRole === 'murderer';
+    const mPos: [number, number, number] | null = murdererIsLocal
+      ? s.playerPos
+      : murdererOp
+      ? murdererOp.position
+      : null;
+    const mArmed = murdererIsLocal
+      ? s.itemsUnlocked && s.weaponEquipped && s.activeSlot === 'weapon'
+      : Boolean(murdererOp?.weaponEquipped);
+    const mCrouching = murdererIsLocal ? s.playerCrouching : Boolean(murdererOp?.crouching);
+    const mMovingFast = murdererIsLocal
+      ? true
+      : Boolean(murdererOp && murdererOp.speed > 2.2);
+
+    const droppedGunActive = s.phase === 'playing' && s.droppedGun.active;
+    const gunPos = s.droppedGun.position;
+    const gunWp = droppedGunActive ? findNearestWaypoint(gunPos[0], gunPos[2]) : -1;
 
     for (const bot of ops) {
       if (!bot.isBot || !bot.alive) continue;
@@ -1404,87 +1445,240 @@ export const useGameStore = create<GameStore>((set, get) => ({
 
       if (bot.swingAnim && bot.swingAnim > 0) bot.swingAnim = Math.max(0, bot.swingAnim - dt * 4.5);
       if (bot.attackCooldown && bot.attackCooldown > 0) bot.attackCooldown = Math.max(0, bot.attackCooldown - dt);
+      if (bot.pauseTimer && bot.pauseTimer > 0) bot.pauseTimer = Math.max(0, bot.pauseTimer - dt);
 
-      const wpIdx = bot.targetWaypoint ?? 0;
-      const wp = WAYPOINTS[wpIdx] || WAYPOINTS[0];
-      let tx = wp.pos[0];
-      let tz = wp.pos[2];
-      let moveSpeed = bot.role === 'murderer' && s.phase === 'playing' ? 3.25 : 2.55;
+      const curWp = bot.targetWaypoint !== undefined && WAYPOINTS[bot.targetWaypoint]
+        ? bot.targetWaypoint
+        : findNearestWaypoint(bot.position[0], bot.position[2]);
+      bot.targetWaypoint = curWp;
 
-      // Bots only attack during active playing phase AFTER 5s weapon unlock!
+      const wpPos = WAYPOINTS[curWp].pos;
+      let tx = wpPos[0];
+      let tz = wpPos[2];
+      let moveSpeed = bot.role === 'murderer' && s.phase === 'playing' ? 3.25 : 2.6;
+      let directSteering = false; // true only when moving directly toward a LOS target!
+
       if (s.phase === 'playing' && s.itemsUnlocked) {
+        // ============================================================
+        // 1. SMART STEALTHY MURDERER BOT (BFS around walls, LOS stab!)
+        // ============================================================
         if (bot.role === 'murderer') {
-          let closestDist = 999;
+          let bestDist = 999;
           let victimPos: [number, number, number] | null = null;
           let victimId: string | null = null;
+          let victimHasLos = false;
+
+          const checkVictim = (id: string, pos: [number, number, number]) => {
+            const d = Math.hypot(pos[0] - bot.position[0], pos[2] - bot.position[2]);
+            const los = d < 9.5 && hasBotLineOfSight(bot.position[0], bot.position[2], pos[0], pos[2]);
+            // Strongly prefer visible victims over ones behind walls!
+            const score = los ? d * 0.55 : d;
+            const curScore = victimHasLos ? bestDist * 0.55 : bestDist;
+            if (score < curScore) {
+              bestDist = d;
+              victimPos = pos;
+              victimId = id;
+              victimHasLos = los;
+            }
+          };
 
           if (s.playerAlive && s.playerRole !== 'murderer') {
-            const dp = Math.hypot(s.playerPos[0] - bot.position[0], s.playerPos[2] - bot.position[2]);
-            if (dp < closestDist) {
-              closestDist = dp;
-              victimPos = s.playerPos;
-              victimId = '__LOCAL__';
-            }
+            checkVictim('__LOCAL__', s.playerPos);
           }
           for (const other of ops) {
             if (!other.alive || other.id === bot.id) continue;
-            const d = Math.hypot(other.position[0] - bot.position[0], other.position[2] - bot.position[2]);
-            if (d < closestDist) {
-              closestDist = d;
-              victimPos = other.position;
-              victimId = other.id;
-            }
+            checkVictim(other.id, other.position);
           }
 
-          bot.weaponEquipped = closestDist < 5.2;
-          if (victimPos && closestDist < 4.5 && (bot.attackCooldown ?? 0) <= 0) {
-            tx = victimPos[0];
-            tz = victimPos[2];
-            moveSpeed = 3.7;
-            if (closestDist < 1.35) {
-              bot.swingAnim = 1.0;
-              bot.attackCooldown = 6.5;
-              soundEngine.playKnifeSlash();
-              if (victimId) {
+          // Stealth: keep knife holstered until victim is in DIRECT line-of-sight & close!
+          bot.weaponEquipped = victimHasLos && bestDist < 5.0 && (bot.attackCooldown ?? 0) <= 1.2;
+
+          if (victimPos && (bot.attackCooldown ?? 0) <= 0) {
+            bot.pauseTimer = 0;
+            if (victimHasLos && bestDist < 7.5) {
+              tx = victimPos[0];
+              tz = victimPos[2];
+              moveSpeed = 3.85;
+              directSteering = true;
+
+              if (bestDist < 1.42 && victimId) {
+                bot.swingAnim = 1.0;
+                bot.attackCooldown = 5.5;
+                soundEngine.playKnifeSlash();
                 pendingKills.push({ targetId: victimId, killerName: bot.name, method: 'knife' });
               }
+            } else {
+              // Victim is behind walls -> route cleanly through open doorways via BFS!
+              const goalWp = findNearestWaypoint(victimPos[0], victimPos[2]);
+              const nearBotWp = findNearestWaypoint(bot.position[0], bot.position[2]);
+              const nextWp = findNextWaypointBFS(nearBotWp, goalWp);
+              bot.targetWaypoint = nextWp;
+              tx = WAYPOINTS[nextWp].pos[0];
+              tz = WAYPOINTS[nextWp].pos[2];
+              moveSpeed = 3.35;
             }
           }
         }
 
-        if (bot.role === 'sheriff') {
-          const murdererOp = ops.find((o) => o.alive && o.role === 'murderer');
-          const murdererIsPlayer = s.playerAlive && s.playerRole === 'murderer';
-          let mPos: [number, number, number] | null = null;
-          let mArmed = false;
-          let mIsLocal = false;
-
-          if (murdererIsPlayer) {
-            mPos = s.playerPos;
-            mArmed = s.weaponEquipped;
-            mIsLocal = true;
-          } else if (murdererOp) {
-            mPos = murdererOp.position;
-            mArmed = murdererOp.weaponEquipped;
-          }
+        // ============================================================
+        // 2. FAIR, TACTICAL SHERIFF BOT (Strict LOS, Aim Windup, Realistic Accuracy!)
+        // ============================================================
+        else if (bot.role === 'sheriff') {
+          let seesMurderer = false;
+          let dm = 999;
 
           if (mPos) {
-            const dm = Math.hypot(mPos[0] - bot.position[0], mPos[2] - bot.position[2]);
-            bot.weaponEquipped = mArmed && dm < 10.5;
-            if (mArmed && dm < 8.5 && (bot.attackCooldown ?? 0) <= 0) {
-              bot.yaw = Math.atan2(mPos[0] - bot.position[0], mPos[2] - bot.position[2]);
-              bot.attackCooldown = 4.2;
+            dm = Math.hypot(mPos[0] - bot.position[0], mPos[2] - bot.position[2]);
+            const los = dm < 14.5 && hasBotLineOfSight(bot.position[0], bot.position[2], mPos[0], mPos[2]);
+            if (los && mArmed) {
+              bot.knownMurdererUntil = now + 5000; // Remembers seeing the knife for 5s!
+            }
+            const knowsTarget = mArmed || (bot.knownMurdererUntil ?? 0) > now;
+            seesMurderer = los && knowsTarget;
+          }
+
+          if (seesMurderer && mPos) {
+            bot.pauseTimer = 0;
+            bot.weaponEquipped = true;
+            // Smoothly aim toward the Murderer!
+            const aimYaw = Math.atan2(mPos[0] - bot.position[0], mPos[2] - bot.position[2]);
+            let dYaw = aimYaw - bot.yaw;
+            while (dYaw > Math.PI) dYaw -= Math.PI * 2;
+            while (dYaw < -Math.PI) dYaw += Math.PI * 2;
+            bot.yaw += dYaw * Math.min(1, dt * 10);
+
+            // Realistic human reaction & aim windup (1.15s first sight!) — NEVER instant frame-1 aimbot!
+            bot.aimTimer = (bot.aimTimer ?? 0) + dt;
+
+            // Keep tactical distance: backpedal slightly if Murderer rushes close (< 4.2m)
+            if (dm < 4.2) {
+              const awayX = (bot.position[0] - mPos[0]) / Math.max(dm, 0.1);
+              const awayZ = (bot.position[2] - mPos[2]) / Math.max(dm, 0.1);
+              if (!isBotStepBlocked(bot.position[0], bot.position[2], awayX, awayZ, 0.85)) {
+                tx = bot.position[0] + awayX * 2.0;
+                tz = bot.position[2] + awayZ * 2.0;
+                moveSpeed = 2.6;
+                directSteering = true;
+              } else {
+                tx = bot.position[0];
+                tz = bot.position[2];
+                moveSpeed = 0;
+              }
+            } else {
+              // Hold steady stance while aiming
+              tx = bot.position[0];
+              tz = bot.position[2];
+              moveSpeed = 0;
+            }
+
+            const requiredAim = (bot.shotsFired ?? 0) === 0 ? 1.15 : 0.72;
+            if (bot.aimTimer >= requiredAim && (bot.attackCooldown ?? 0) <= 0 && dm < 12.5) {
+              const shotNum = bot.shotsFired ?? 0;
+              bot.shotsFired = shotNum + 1;
+              bot.aimTimer = 0;
+              bot.attackCooldown = 2.8 + Math.random() * 1.1;
               soundEngine.playGunshot();
+
+              // Fair accuracy ramp: 1st shot is low-accuracy warning/panic shot (10-25%), improves on follow-ups!
+              let hitChance = shotNum === 0 ? 0.14 : shotNum === 1 ? 0.30 : 0.44;
+              if (mCrouching) hitChance *= 0.55;
+              if (dm > 8.5) hitChance *= 0.65;
+              if (!mMovingFast) hitChance *= 1.4;
+
+              const isHit = Math.random() < hitChance;
               const fromPt: [number, number, number] = [bot.position[0], 1.45, bot.position[2]];
-              const toPt: [number, number, number] = [mPos[0], 1.35, mPos[2]];
+              // On miss, visibly deflect bullet tracer past target shoulder so misses feel genuine!
+              const missOff = isHit ? 0 : (Math.random() < 0.5 ? 1 : -1) * (0.48 + Math.random() * 0.42);
+              const perpX = Math.cos(bot.yaw) * missOff;
+              const perpZ = -Math.sin(bot.yaw) * missOff;
+              const toPt: [number, number, number] = [
+                mPos[0] + perpX,
+                (mCrouching ? 0.95 : 1.32) + (isHit ? 0 : (Math.random() - 0.5) * 0.35),
+                mPos[2] + perpZ,
+              ];
               pendingShots.push({ from: fromPt, to: toPt });
-              if (Math.random() < 0.48) {
-                if (mIsLocal) {
+
+              if (isHit) {
+                if (murdererIsLocal) {
                   pendingKills.push({ targetId: '__LOCAL__', killerName: `${bot.name} (Sheriff)`, method: 'gun' });
                 } else if (murdererOp) {
                   pendingKills.push({ targetId: murdererOp.id, killerName: `${bot.name} (Sheriff)`, method: 'gun' });
                 }
               }
+            }
+          } else {
+            // Lost sight -> decay aim windup cleanly and patrol via BFS toward last sighting if known
+            bot.aimTimer = Math.max(0, (bot.aimTimer ?? 0) - dt * 1.5);
+            bot.weaponEquipped = (bot.knownMurdererUntil ?? 0) > now;
+            if (mPos && (bot.knownMurdererUntil ?? 0) > now) {
+              const goalWp = findNearestWaypoint(mPos[0], mPos[2]);
+              const nearBotWp = findNearestWaypoint(bot.position[0], bot.position[2]);
+              const nextWp = findNextWaypointBFS(nearBotWp, goalWp);
+              bot.targetWaypoint = nextWp;
+              tx = WAYPOINTS[nextWp].pos[0];
+              tz = WAYPOINTS[nextWp].pos[2];
+              moveSpeed = 3.2;
+            }
+          }
+        }
+
+        // ============================================================
+        // 3. SMART INNOCENT BOTS (Pick up Dropped Gun via BFS + Flee armed Murderer!)
+        // ============================================================
+        else if (bot.role === 'innocent') {
+          bot.weaponEquipped = false;
+          const distToGun = droppedGunActive
+            ? Math.hypot(gunPos[0] - bot.position[0], gunPos[2] - bot.position[2])
+            : 999;
+
+          // Priority A: Flee immediately if an armed Murderer is right in front of them in LOS!
+          const distToMurderer = mPos ? Math.hypot(mPos[0] - bot.position[0], mPos[2] - bot.position[2]) : 999;
+          const dangerInSight =
+            mPos !== null &&
+            mArmed &&
+            distToMurderer < 8.0 &&
+            hasBotLineOfSight(bot.position[0], bot.position[2], mPos[0], mPos[2]);
+
+          if (dangerInSight && mPos) {
+            bot.pauseTimer = 0;
+            // Pick safest waypoint farthest from the Murderer & sprint there via BFS!
+            let safestWp = 0;
+            let maxD = -1;
+            for (let i = 0; i < WAYPOINTS.length; i++) {
+              const d = Math.hypot(WAYPOINTS[i].pos[0] - mPos[0], WAYPOINTS[i].pos[2] - mPos[2]);
+              if (d > maxD) {
+                maxD = d;
+                safestWp = i;
+              }
+            }
+            const nearBotWp = findNearestWaypoint(bot.position[0], bot.position[2]);
+            const nextWp = findNextWaypointBFS(nearBotWp, safestWp);
+            bot.targetWaypoint = nextWp;
+            tx = WAYPOINTS[nextWp].pos[0];
+            tz = WAYPOINTS[nextWp].pos[2];
+            moveSpeed = 4.05;
+          }
+          // Priority B: Route cleanly through doorways via BFS to pick up the Dropped Sheriff Gun!!
+          else if (droppedGunActive && !pendingGunPicker && distToGun < 18.0) {
+            bot.pauseTimer = 0;
+            if (distToGun < 1.25) {
+              pendingGunPicker = { id: bot.id, name: bot.name };
+              bot.role = 'sheriff';
+              bot.shotsFired = 0;
+              bot.aimTimer = 0;
+              bot.attackCooldown = 1.4;
+            } else if (distToGun < 5.5 && hasBotLineOfSight(bot.position[0], bot.position[2], gunPos[0], gunPos[2])) {
+              tx = gunPos[0];
+              tz = gunPos[2];
+              moveSpeed = 3.75;
+              directSteering = true;
+            } else {
+              const nearBotWp = findNearestWaypoint(bot.position[0], bot.position[2]);
+              const nextWp = findNextWaypointBFS(nearBotWp, gunWp);
+              bot.targetWaypoint = nextWp;
+              tx = WAYPOINTS[nextWp].pos[0];
+              tz = WAYPOINTS[nextWp].pos[2];
+              moveSpeed = 3.65;
             }
           }
         }
@@ -1492,40 +1686,69 @@ export const useGameStore = create<GameStore>((set, get) => ({
         bot.weaponEquipped = false;
       }
 
+      // Casual natural idle pause at waypoints when not in combat/fleeing
+      if ((bot.pauseTimer ?? 0) > 0 && !directSteering && moveSpeed > 0) {
+        bot.speed = 0;
+        continue;
+      }
+
       const dx = tx - bot.position[0];
       const dz = tz - bot.position[2];
       const dist = Math.hypot(dx, dz);
 
-      if (dist < 0.45) {
-        const neighbors = wp.neighbors;
-        bot.targetWaypoint = neighbors[Math.floor(Math.random() * neighbors.length)];
-        bot.speed = 0.2;
+      if (dist < 0.42 || moveSpeed <= 0.01) {
+        if (!directSteering && moveSpeed > 0.01) {
+          const wpNode = WAYPOINTS[curWp];
+          const nbs = wpNode.neighbors;
+          bot.targetWaypoint = nbs[Math.floor(Math.random() * nbs.length)];
+          // Natural human pause 25% of the time in open rooms
+          if (Math.random() < 0.28 && s.phase === 'playing' && !droppedGunActive) {
+            bot.pauseTimer = 0.9 + Math.random() * 1.8;
+          }
+        }
+        bot.speed = 0;
       } else {
-        const step = Math.min(dist, moveSpeed * dt);
-        bot.position = [
-          bot.position[0] + (dx / dist) * step,
-          0.0,
-          bot.position[2] + (dz / dist) * step,
-        ];
-        const targetYaw = Math.atan2(dx, dz);
-        let diff = targetYaw - bot.yaw;
-        while (diff > Math.PI) diff -= Math.PI * 2;
-        while (diff < -Math.PI) diff += Math.PI * 2;
-        bot.yaw += diff * Math.min(1, dt * 8);
-        bot.speed = moveSpeed;
+        const ndx = dx / dist;
+        const ndz = dz / dist;
+
+        // Hard Wall-Collision Guard: NEVER let a bot walk into a wall, pillar, or desk!
+        if (directSteering && isBotStepBlocked(bot.position[0], bot.position[2], ndx, ndz, 0.52)) {
+          const safeWp = findNearestWaypoint(bot.position[0], bot.position[2]);
+          bot.targetWaypoint = safeWp;
+          bot.speed = 0;
+        } else {
+          const step = Math.min(dist, moveSpeed * dt);
+          bot.position = [
+            bot.position[0] + ndx * step,
+            0.0,
+            bot.position[2] + ndz * step,
+          ];
+          const targetYaw = Math.atan2(dx, dz);
+          let diff = targetYaw - bot.yaw;
+          while (diff > Math.PI) diff -= Math.PI * 2;
+          while (diff < -Math.PI) diff += Math.PI * 2;
+          bot.yaw += diff * Math.min(1, dt * 8.5);
+          bot.speed = moveSpeed;
+        }
       }
     }
 
-    // 1. Commit updated bot movement positions FIRST (NEVER overwrites kills below!)
+    // 1. Commit updated bot positions FIRST (NEVER overwrites kills or gun pickup below!)
     if (changed) set({ operatives: ops });
 
-    // 2. Broadcast bot shots so ALL human players hear & see Bot Sheriff gunfire!
+    // 2. Sync Dropped Sheriff Gun pickup by an Innocent bot across ALL clients!
+    if (pendingGunPicker) {
+      get().pickupDroppedGun(pendingGunPicker.id, pendingGunPicker.name);
+      callbacks?.onBotGunPickup?.(pendingGunPicker.id, pendingGunPicker.name);
+    }
+
+    // 3. Broadcast bot shots so ALL human players hear & see Bot Sheriff gunfire!
     for (const sh of pendingShots) {
       get().addTracer(sh.from, sh.to);
       callbacks?.onBotShot?.(sh.from, sh.to);
     }
 
-    // 3. Apply & broadcast bot kills AFTER movement commit (0 resurrected corpses, 100% synced across clients!)
+    // 4. Apply & broadcast bot kills AFTER movement commit!
     for (const kill of pendingKills) {
       if (get().phase !== 'playing') break;
       if (kill.targetId === '__LOCAL__') {

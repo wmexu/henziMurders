@@ -60,6 +60,10 @@ export interface Operative {
   suitAccent: string;
   targetWaypoint?: number;
   attackCooldown?: number;
+  aimTimer?: number;
+  shotsFired?: number;
+  pauseTimer?: number;
+  knownMurdererUntil?: number;
   swingAnim?: number;
   deathTime?: number;
   survivedSec?: number;

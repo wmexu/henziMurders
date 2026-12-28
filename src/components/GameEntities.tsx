@@ -7,12 +7,44 @@ import {
   broadcastBlackoutStart,
   broadcastDiscoStart,
   broadcastElimination,
+  broadcastGunPickup,
   broadcastRoundOver,
   broadcastRoundStart,
   broadcastShot,
 } from '../game/supabaseMultiplayer';
 import { OperativeAvatar } from './OperativeAvatar';
 import { FireEmergencySystem } from './FireEmergencySystem';
+import { worldRefs } from '../game/worldRefs';
+
+const _botRay = new THREE.Raycaster();
+const _botOrigin = new THREE.Vector3();
+const _botDir = new THREE.Vector3();
+
+function hasBotLineOfSight(ax: number, az: number, bx: number, bz: number): boolean {
+  const occluders = worldRefs.occlusionMeshes;
+  if (occluders.length === 0) return true;
+  const dx = bx - ax;
+  const dz = bz - az;
+  const dist = Math.hypot(dx, dz);
+  if (dist < 0.25) return true;
+  _botOrigin.set(ax, 1.25, az);
+  _botDir.set(dx / dist, 0, dz / dist);
+  _botRay.set(_botOrigin, _botDir);
+  _botRay.near = 0.15;
+  _botRay.far = Math.max(0.2, dist - 0.25);
+  return _botRay.intersectObjects(occluders, false).length === 0;
+}
+
+function isBotStepBlocked(ax: number, az: number, dirX: number, dirZ: number, checkDist = 0.55): boolean {
+  const occluders = worldRefs.occlusionMeshes;
+  if (occluders.length === 0) return false;
+  _botOrigin.set(ax, 0.72, az);
+  _botDir.set(dirX, 0, dirZ);
+  _botRay.set(_botOrigin, _botDir);
+  _botRay.near = 0.05;
+  _botRay.far = checkDist;
+  return _botRay.intersectObjects(occluders, false).length > 0;
+}
 
 // NOTE: No top-level useGLTF.preload() — loads cleanly after joining server!
 
@@ -147,8 +179,11 @@ export function GameEntities() {
       onThrownKnifeKill: (targetId, killerName) => broadcastElimination(targetId, killerName, 'thrown_knife'),
     });
     updateBots(dt, {
+      hasLineOfSight: hasBotLineOfSight,
+      isStepBlocked: isBotStepBlocked,
       onBotShot: broadcastShot,
       onBotElimination: (targetId, killerName, method) => broadcastElimination(targetId, killerName, method),
+      onBotGunPickup: broadcastGunPickup,
       onRoundOver: broadcastRoundOver,
     });
   });
