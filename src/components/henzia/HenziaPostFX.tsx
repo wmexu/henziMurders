@@ -16,7 +16,7 @@ export function HenziaPostFX({ sunMesh }: HenziaPostFXProps) {
   const showGodRays = Boolean(sunMesh && timeOfDay !== 'night' && isUltra);
 
   return (
-    <EffectComposer multisampling={isUltra ? 4 : 0} enableNormalPass={isUltra}>
+    <EffectComposer multisampling={0} enableNormalPass={isUltra}>
       {isUltra ? (
         <N8AO
           halfRes

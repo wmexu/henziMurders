@@ -1,14 +1,18 @@
 import { Suspense, useCallback, useEffect, useState } from 'react';
 import * as THREE from 'three';
 import { Canvas } from '@react-three/fiber';
-import { useProgress } from '@react-three/drei';
+import { useGLTF, useProgress } from '@react-three/drei';
 import { useGameStore } from '../../game/store';
+
+useGLTF.preload('/models/character_human.glb', '/draco/');
+useGLTF.preload('/models/helicopter.glb', '/draco/');
 import { HenziaAtmosphere } from './HenziaAtmosphere';
 import { HenziaPostFX } from './HenziaPostFX';
 import { HenziaOcean } from './HenziaOcean';
 import { HenziaTerrainAndRoads } from './HenziaTerrainAndRoads';
 import { HenziaWorldStreamer } from './HenziaWorldStreamer';
 import { VehicleController } from './VehicleController';
+import { HenziaHelicopters } from './HenziaHelicopters';
 import { HenziaTrafficAndMP } from './HenziaTrafficAndMP';
 import { HenziaHUD } from './HenziaHUD';
 
@@ -95,7 +99,7 @@ export default function HenziaScene() {
     };
   }, []);
 
-  const dpr: [number, number] = graphicsQuality === 'ultra' ? [1, 2] : [0.85, 1.25];
+  const dpr: [number, number] = graphicsQuality === 'ultra' ? [1, 1.5] : [0.85, 1.15];
 
   return (
     <div style={{ width: '100vw', height: '100dvh', position: 'relative', backgroundColor: '#000000', touchAction: 'none' }}>
@@ -116,6 +120,7 @@ export default function HenziaScene() {
           <HenziaTerrainAndRoads />
           <HenziaWorldStreamer />
           <VehicleController />
+          <HenziaHelicopters />
           <HenziaTrafficAndMP />
           <HenziaPostFX sunMesh={sunMesh} />
         </Suspense>

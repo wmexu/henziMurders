@@ -58,6 +58,8 @@ export interface Operative {
   holdingExtinguisher?: boolean;
   sprayingExtinguisher?: boolean;
   crouching?: boolean;
+  grounded?: boolean;
+  velY?: number;
   accessory?: AccessoryType;
   suitAccent: string;
   targetWaypoint?: number;

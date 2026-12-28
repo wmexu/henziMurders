@@ -249,6 +249,15 @@ export interface GroundSample {
  * 3) Building & prop ground snapping
  */
 export function sampleWorldGround(x: number, z: number): GroundSample {
+  // 0. Check 4 Flat Concrete Helipad Aprons (radius 13.5m -> guarantees level helicopter touchdown!)
+  for (let i = 0; i < HELICOPTER_SPAWNS.length; i++) {
+    const h = HELICOPTER_SPAWNS[i];
+    const d2 = (x - h.x) * (x - h.x) + (z - h.z) * (z - h.z);
+    if (d2 <= 13.5 * 13.5) {
+      return { y: h.y, surface: 'sidewalk' };
+    }
+  }
+
   // 1. Check Henzia Bay Cable-Stayed Bridge Deck (highest priority over water!)
   if (x >= 152 && x <= 622 && Math.abs(z) <= 13.5) {
     return { y: getBridgeElevation(x), surface: 'bridge' };
@@ -925,6 +934,56 @@ export const HENZIA_MISSIONS: MissionDef[] = [
       { id: 'i5', name: 'South Palm Expressway', x: -2400, z: 4550, reward: 5000 },
       { id: 'i6', name: 'Ocean Drive Finish', x: 120, z: 120, reward: 6000 },
     ],
+  },
+];
+
+export interface HelicopterSpawnDef {
+  id: string;
+  name: string;
+  liveryHex: string;
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+}
+
+// 4 Iconic World Helicopters in 4 completely different districts across Greater Henzia (marked as red dots on map!)
+export const HELICOPTER_SPAWNS: HelicopterSpawnDef[] = [
+  {
+    id: 'heli_0',
+    name: 'Vice Beach Helipad',
+    liveryHex: '#1b1f27', // Tactical Matte Obsidian
+    x: 166,
+    y: 1.62,
+    z: 210,
+    yaw: Math.PI * 0.25,
+  },
+  {
+    id: 'heli_1',
+    name: 'Starfish Island Pad',
+    liveryHex: '#e6ebf2', // Executive Pearl White
+    x: 785,
+    y: 2.72,
+    z: -48,
+    yaw: -Math.PI * 0.5,
+  },
+  {
+    id: 'heli_2',
+    name: 'North Coast Marina Pad',
+    liveryHex: '#9b1c24', // Coast Guard Crimson
+    x: 164,
+    y: 1.62,
+    z: -1360,
+    yaw: Math.PI * 0.15,
+  },
+  {
+    id: 'heli_3',
+    name: 'Vinewood Hills Airfield',
+    liveryHex: '#1c3b63', // Midnight Aviation Blue
+    x: -1320,
+    y: 4.85,
+    z: -420,
+    yaw: -Math.PI * 0.35,
   },
 ];
 

@@ -2,8 +2,9 @@ import { Suspense, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { useFrame } from '@react-three/fiber';
 import { Html } from '@react-three/drei';
-import { henziaRefs } from '../../game/henziaRefs';
+import { HenziaMode, henziaRefs } from '../../game/henziaRefs';
 import { CAR_PAINTS, useHenziaStore } from '../../game/henziaStore';
+import { useGameStore } from '../../game/store';
 import { HENZIA_MISSIONS, sampleWorldGround } from '../../game/henziaWorld';
 import { AccessoryType, Operative } from '../../game/types';
 import { HenziaSupercar, SupercarHandle } from './HenziaSupercar';
@@ -33,16 +34,24 @@ function RemotePlayerCar({ id }: { id: string }) {
 
   const lastColorRef = useRef(initialColor);
   const lastNameRef = useRef(initial?.name || 'Driver');
-  const lastModeRef = useRef<'driving' | 'on_foot'>(initial?.mode || 'driving');
+  const lastModeRef = useRef<HenziaMode>(initial?.mode || 'driving');
   const lastAccentRef = useRef(initial?.suitAccent || '#ef4444');
   const lastAccRef = useRef<AccessoryType>(initial?.accessory || 'none');
 
   const [displayName, setDisplayName] = useState(initial?.name || 'Driver');
-  const [isOnFoot, setIsOnFoot] = useState(initial?.mode === 'on_foot');
+  const [remoteMode, setRemoteMode] = useState<HenziaMode>(initial?.mode || 'driving');
   const [avatarStyle, setAvatarStyle] = useState<{ suitAccent: string; accessory: AccessoryType }>({
     suitAccent: initial?.suitAccent || '#ef4444',
     accessory: initial?.accessory || 'none',
   });
+
+  const localMode = useHenziaStore((s) => s.mode);
+  const localRideTarget = useHenziaStore((s) => s.activeRideTargetId);
+  const remoteIds = useHenziaStore((s) => s.remotePlayerIds);
+  const localPlayerId = useGameStore((s) => s.playerId);
+  const localPlayerName = useGameStore((s) => s.playerName);
+  const localPlayerAccent = useGameStore((s) => s.playerAccent);
+  const cameraMode = useGameStore((s) => s.cameraMode);
 
   // Mutable Operative object read at 60 FPS inside OperativeAvatar.useFrame with ZERO React re-renders!
   const operativeRef = useRef<Operative>({
@@ -56,7 +65,9 @@ function RemotePlayerCar({ id }: { id: string }) {
     speed: 0,
     weaponEquipped: false,
     crouching: Boolean(initial?.crouching),
-    accessory: initial?.accessory || 'none',
+    grounded: initial?.grounded ?? true,
+    velY: initial?.velY ?? 0,
+    accessory: 'none',
     suitAccent: initial?.suitAccent || '#ef4444',
   });
 
@@ -82,8 +93,8 @@ function RemotePlayerCar({ id }: { id: string }) {
       lastAccentRef.current = rv.suitAccent;
       lastAccRef.current = rv.accessory;
       operativeRef.current.suitAccent = rv.suitAccent;
-      operativeRef.current.accessory = rv.accessory;
-      setAvatarStyle({ suitAccent: rv.suitAccent, accessory: rv.accessory });
+      operativeRef.current.accessory = 'none';
+      setAvatarStyle({ suitAccent: rv.suitAccent, accessory: 'none' });
     }
 
     if (rv.mode !== lastModeRef.current) {
@@ -95,9 +106,11 @@ function RemotePlayerCar({ id }: { id: string }) {
         operativeRef.current.yaw = rv.yaw;
         operativeRef.current.speed = Math.abs(rv.speed);
         operativeRef.current.crouching = Boolean(rv.crouching);
+        operativeRef.current.grounded = rv.grounded ?? true;
+        operativeRef.current.velY = rv.velY ?? 0;
         initFootRef.current = true;
       }
-      setIsOnFoot(rv.mode === 'on_foot');
+      setRemoteMode(rv.mode);
     }
 
     // 2. Smoothly update the remote player's Ferrari 458 (drives when driving, stays parked when on_foot!)
@@ -121,9 +134,23 @@ function RemotePlayerCar({ id }: { id: string }) {
       carGroupRef.current.rotation.set(0, smoothCarYaw.current, 0);
     }
 
+    // Compute live passenger door swing on this friend's Ferrari (driven by YOU or any friend boarding Seat 2!)
+    let passDoorR = rv.doorOpenR ?? 0;
+    if (henziaRefs.boardingCarId === id && henziaRefs.boardingCarDoorR > passDoorR) {
+      passDoorR = henziaRefs.boardingCarDoorR;
+    }
+    for (const other of henziaRefs.remoteVehicles.values()) {
+      if (other.boardingCarId === id && (other.boardingCarDoorR ?? 0) > passDoorR) {
+        passDoorR = other.boardingCarDoorR ?? 0;
+      }
+    }
+
     const drivingNow = rv.mode === 'driving';
     carRef.current?.setTelemetry({
       steerAngle: drivingNow ? rv.steer : 0,
+      steeringWheelRad: drivingNow ? (rv.steeringWheelRad ?? rv.steer * 10) : 0,
+      doorOpen: rv.doorOpen ?? 0,
+      doorOpenR: passDoorR,
       wheelSpin: rv.wheelSpin,
       braking: drivingNow ? rv.braking : false,
       reversing: drivingNow ? rv.speed < -0.5 : false,
@@ -143,6 +170,8 @@ function RemotePlayerCar({ id }: { id: string }) {
       op.yaw = rv.yaw;
       op.speed = Math.abs(rv.speed);
       op.crouching = Boolean(rv.crouching);
+      op.grounded = rv.grounded ?? true;
+      op.velY = rv.velY ?? 0;
 
       if (!initFootRef.current) {
         smoothFootPos.current.set(rv.x, rv.y, rv.z);
@@ -162,9 +191,58 @@ function RemotePlayerCar({ id }: { id: string }) {
     }
   });
 
-  // Sync style fields on mutable ref when avatarStyle triggers re-render
+  // Sync style fields on mutable ref when avatarStyle triggers re-render (clean GTA VI human in HENZIA)
   operativeRef.current.suitAccent = avatarStyle.suitAccent;
-  operativeRef.current.accessory = avatarStyle.accessory;
+  operativeRef.current.accessory = 'none';
+
+  // Resolve optional Ferrari passenger riding in Seat 2 (right bucket seat of this friend's Ferrari!)
+  let passengerOp: Operative | null = null;
+  let passengerIsLocal = false;
+  if (localMode === 'car_passenger' && localRideTarget === id && cameraMode === 'tps') {
+    passengerIsLocal = true;
+    passengerOp = {
+      id: localPlayerId,
+      name: localPlayerName,
+      role: 'innocent',
+      isBot: false,
+      alive: true,
+      position: [0, 0, 0],
+      yaw: 0,
+      speed: 0,
+      weaponEquipped: false,
+      crouching: false,
+      grounded: true,
+      velY: 0,
+      accessory: 'none',
+      suitAccent: localPlayerAccent,
+    };
+  } else {
+    for (const rid of remoteIds) {
+      const other = henziaRefs.remoteVehicles.get(rid);
+      if (other && other.mode === 'car_passenger' && other.rideTargetId === id) {
+        passengerOp = {
+          id: other.id,
+          name: other.name,
+          role: 'innocent',
+          isBot: false,
+          alive: true,
+          position: [0, 0, 0],
+          yaw: 0,
+          speed: 0,
+          weaponEquipped: false,
+          crouching: false,
+          grounded: true,
+          velY: 0,
+          accessory: 'none',
+          suitAccent: other.suitAccent || '#ef4444',
+        };
+        break;
+      }
+    }
+  }
+
+  const isDrivingOwnCar = remoteMode === 'driving';
+  const isOnFoot = remoteMode === 'on_foot';
 
   return (
     <group>
@@ -177,27 +255,67 @@ function RemotePlayerCar({ id }: { id: string }) {
           roughness={initialPaint?.roughness ?? 0.14}
           isHero={false}
         />
-        {!isOnFoot && (
-          <Html position={[0, 2.35, 0]} center distanceFactor={28} style={{ pointerEvents: 'none' }}>
-            <div
-              style={{
-                padding: '3px 10px',
-                borderRadius: '9999px',
-                background: 'rgba(0,0,0,0.72)',
-                border: '1px solid rgba(255,255,255,0.2)',
-                color: '#fff',
-                fontSize: '11px',
-                fontWeight: 600,
-                whiteSpace: 'nowrap',
-              }}
-            >
-              {displayName}
-            </div>
-          </Html>
+        {isDrivingOwnCar && (
+          <>
+            <group position={[-0.346, 0.0, -0.025]} rotation={[0, Math.PI, 0]} scale={0.88}>
+              <Suspense fallback={null}>
+                <OperativeAvatar
+                  operative={operativeRef.current}
+                  showLabel={false}
+                  drivingMode
+                  getSteeringWheelRad={() => henziaRefs.remoteVehicles.get(id)?.steeringWheelRad ?? 0}
+                  getDoorOpen={() => henziaRefs.remoteVehicles.get(id)?.doorOpen ?? 0}
+                />
+              </Suspense>
+            </group>
+            <Html position={[0, 2.35, 0]} center distanceFactor={28} style={{ pointerEvents: 'none' }}>
+              <div
+                style={{
+                  padding: '3px 10px',
+                  borderRadius: '9999px',
+                  background: 'rgba(0,0,0,0.72)',
+                  border: '1px solid rgba(255,255,255,0.2)',
+                  color: '#fff',
+                  fontSize: '11px',
+                  fontWeight: 600,
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                {displayName}
+              </div>
+            </Html>
+          </>
+        )}
+
+        {/* Right-Hand Passenger Bucket Seat (allows a 2nd player to ride inside a friend's Ferrari 458 Spider!) */}
+        {passengerOp && (
+          <group position={[0.346, 0.0, -0.025]} rotation={[0, Math.PI, 0]} scale={0.88}>
+            <Suspense fallback={null}>
+              <OperativeAvatar operative={passengerOp} showLabel={false} forcedAnimState="PassengerSeat" />
+            </Suspense>
+            {!passengerIsLocal && (
+              <Html position={[0, 2.25, 0]} center distanceFactor={28} style={{ pointerEvents: 'none' }}>
+                <div
+                  style={{
+                    padding: '3px 10px',
+                    borderRadius: '9999px',
+                    background: 'rgba(0,0,0,0.72)',
+                    border: '1px solid rgba(255,255,255,0.2)',
+                    color: '#fff',
+                    fontSize: '11px',
+                    fontWeight: 600,
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  {passengerOp.name}
+                </div>
+              </Html>
+            )}
+          </group>
         )}
       </group>
 
-      {/* Remote player's real animated 2-bone IK character when walking/crouching on foot! */}
+      {/* Remote player's real animated character when walking/crouching on foot! */}
       {isOnFoot && (
         <>
           <Suspense fallback={null}>

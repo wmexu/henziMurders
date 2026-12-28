@@ -1,0 +1,3 @@
+Photorealistic Human Character & Motion Capture Animations (MIT License)
+- Base human rig & scanned photorealistic face/skin: avaturn/avaturn-unity-examples (MIT License), upgraded with custom matte cotton hoodie & denim PBR materials and Murder Mystery accessories.
+- 13 Studio Motion-Captured Animations (Idle, Walk, Jog, Run, CrouchIdle, CrouchWalk, JumpStart, Fall, JumpLand, Death, PistolAim, KnifeSlash, Drive): retargeted from pmndrs/ecctrl AnimationLibrary (MIT License).

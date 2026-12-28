@@ -2,6 +2,7 @@ import { createClient, RealtimeChannel, SupabaseClient } from '@supabase/supabas
 import { LobbyMember, SyncedRoundPayload, useGameStore } from './store';
 import { ACCESSORY_CYCLE, Operative, Role, RoundStatRow, ServerConfig } from './types';
 import { soundEngine } from './sound';
+import { registerChatBroadcaster, useChatStore } from './chatStore';
 
 /**
  * Pure WebSocket Supabase Realtime Multiplayer Engine:
@@ -462,6 +463,27 @@ export function connectRoom(serverCfg: ServerConfig) {
     useGameStore.getState().syncFireState(payload.fireId, payload.health, Boolean(payload.extinguished));
   });
 
+  // Live Roblox-style multiplayer text chat sync (0ms WebSocket broadcast!)
+  channel.on('broadcast', { event: 'chat' }, ({ payload }) => {
+    if (!payload || typeof payload.text !== 'string') return;
+    useChatStore
+      .getState()
+      .addMessage(
+        typeof payload.sender === 'string' ? payload.sender : 'Player',
+        payload.text,
+        typeof payload.color === 'string' ? payload.color : '#ffffff',
+        false
+      );
+  });
+
+  registerChatBroadcaster((sender, text, color) => {
+    activeChannel?.send({
+      type: 'broadcast',
+      event: 'chat',
+      payload: { sender, text, color },
+    });
+  });
+
   // 6. Pure WebSocket RTT Ping (0 CORS, 0 HTTP)
   const pChan = sb.channel(`henzi_ping:${store.playerId}`, {
     config: { broadcast: { self: false, ack: true } },
@@ -675,6 +697,7 @@ export function broadcastFireDamage(fireId: string, health: number, extinguished
 }
 
 export function disconnectRoom() {
+  registerChatBroadcaster(null);
   if (broadcastTimer !== null) {
     window.clearInterval(broadcastTimer);
     broadcastTimer = null;

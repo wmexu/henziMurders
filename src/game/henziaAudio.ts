@@ -100,6 +100,13 @@ class HenziaAudioEngine {
   private windGain: GainNode | null = null;
   private windFilter: BiquadFilterNode | null = null;
   private nitroGain: GainNode | null = null;
+  // Twin-turbine helicopter audio layer (warm low-pass 5-blade rotor slap + smooth turbine whine)
+  private heliBusGain: GainNode | null = null;
+  private heliBladeLfo: OscillatorNode | null = null;
+  private heliBladeDepth: GainNode | null = null;
+  private heliBladeFilter: BiquadFilterNode | null = null;
+  private heliTurbineOsc: OscillatorNode | null = null;
+  private heliTurbineGain: GainNode | null = null;
   private popCrackBuffer: AudioBuffer | null = null;
   private shiftBarkBuffer: AudioBuffer | null = null;
 
@@ -298,7 +305,55 @@ class HenziaAudioEngine {
       nitroGain.connect(compressor);
       nitroSrc.start();
 
-      // 4. Pre-built Exhaust Overrun Pop & F1-DCT Upshift Bark Impulse Buffers
+      // 4. Twin-Turbine AW101 Helicopter Rotor Blade-Slap ("wop-wop-wop") + Smooth Jet Turbine Whine!
+      const heliBus = ctx.createGain();
+      heliBus.gain.value = 0;
+      heliBus.connect(compressor);
+
+      // Warm low-frequency aerodynamic blade-slap noise sculpted through an LFO-modulated lowpass filter
+      const heliNoise = ctx.createBufferSource();
+      heliNoise.buffer = pinkBuf;
+      heliNoise.loop = true;
+
+      const heliBladeFilter = ctx.createBiquadFilter();
+      heliBladeFilter.type = 'lowpass';
+      heliBladeFilter.frequency.value = 140;
+      heliBladeFilter.Q.value = 2.6;
+
+      const heliBladeModGain = ctx.createGain();
+      heliBladeModGain.gain.value = 0.52;
+
+      const heliBladeLfo = ctx.createOscillator();
+      heliBladeLfo.type = 'sine';
+      heliBladeLfo.frequency.value = 8.5;
+
+      const heliBladeDepth = ctx.createGain();
+      heliBladeDepth.gain.value = 0.44;
+      heliBladeLfo.connect(heliBladeDepth);
+      heliBladeDepth.connect(heliBladeModGain.gain);
+
+      heliNoise.connect(heliBladeFilter);
+      heliBladeFilter.connect(heliBladeModGain);
+      heliBladeModGain.connect(heliBus);
+      heliNoise.start();
+      heliBladeLfo.start();
+
+      // Subtle high-tech twin-turbine whine (pure sine harmonic, smooth & quiet — zero harsh buzz!)
+      const heliTurbineOsc = ctx.createOscillator();
+      heliTurbineOsc.type = 'sine';
+      heliTurbineOsc.frequency.value = 340;
+      const heliTurbineFilter = ctx.createBiquadFilter();
+      heliTurbineFilter.type = 'bandpass';
+      heliTurbineFilter.frequency.value = 680;
+      heliTurbineFilter.Q.value = 1.4;
+      const heliTurbineGain = ctx.createGain();
+      heliTurbineGain.gain.value = 0.032;
+      heliTurbineOsc.connect(heliTurbineFilter);
+      heliTurbineFilter.connect(heliTurbineGain);
+      heliTurbineGain.connect(heliBus);
+      heliTurbineOsc.start();
+
+      // 5. Pre-built Exhaust Overrun Pop & F1-DCT Upshift Bark Impulse Buffers
       this.popCrackBuffer = this.buildExhaustPopBuffer(ctx, 0.085, 520, 0.014);
       this.shiftBarkBuffer = this.buildExhaustPopBuffer(ctx, 0.11, 340, 0.022);
 
@@ -308,6 +363,12 @@ class HenziaAudioEngine {
       this.windGain = windGain;
       this.windFilter = windFilter;
       this.nitroGain = nitroGain;
+      this.heliBusGain = heliBus;
+      this.heliBladeLfo = heliBladeLfo;
+      this.heliBladeDepth = heliBladeDepth;
+      this.heliBladeFilter = heliBladeFilter;
+      this.heliTurbineOsc = heliTurbineOsc;
+      this.heliTurbineGain = heliTurbineGain;
       this.started = true;
 
       // Immediately fetch & decode all 16 real 48 kHz Flat-Plane V8 Novitec exhaust loops in parallel!
@@ -468,6 +529,7 @@ class HenziaAudioEngine {
       if (this.driftGain) this.driftGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.04);
       if (this.windGain) this.windGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.04);
       if (this.nitroGain) this.nitroGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.04);
+      if (this.heliBusGain) this.heliBusGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.05);
       return;
     }
     if (this.ctx.state === 'suspended' && (throttle > 0.05 || speedKmh > 1)) {
@@ -587,6 +649,104 @@ class HenziaAudioEngine {
     if (this.nitroGain) {
       this.nitroGain.gain.setTargetAtTime(driving && nitroActive ? 0.14 : 0, now, 0.06);
     }
+  }
+
+  /** Live AW101 twin-turbine + 5-blade rotor slap audio (spatial proximity when on foot, full cockpit weight when flying!) */
+  public updateHelicopter(
+    rotorRpm: number,
+    collectiveLoad: number,
+    speedKmh: number,
+    listenerDist: number,
+    paused = false
+  ) {
+    if (!this.started || !this.ctx || this.stopped || !this.heliBusGain) return;
+    const now = this.ctx.currentTime;
+    if (paused || rotorRpm < 0.02) {
+      this.heliBusGain.gain.setTargetAtTime(0, now, 0.08);
+      return;
+    }
+    const distAtten = listenerDist <= 4 ? 1.0 : Math.max(0, 1 - (listenerDist - 4) / 72);
+    const level = rotorRpm * (0.34 + collectiveLoad * 0.18 + Math.min(0.14, speedKmh / 1400)) * distAtten * distAtten;
+    this.heliBusGain.gain.setTargetAtTime(level, now, 0.07);
+
+    if (this.heliBladeLfo) {
+      // 5-blade main rotor blade-pass frequency: 2.2 Hz spooling -> 13.8 Hz full flight!
+      this.heliBladeLfo.frequency.setTargetAtTime(2.2 + rotorRpm * 11.6 + collectiveLoad * 1.4, now, 0.08);
+    }
+    if (this.heliBladeFilter) {
+      this.heliBladeFilter.frequency.setTargetAtTime(95 + rotorRpm * 145 + collectiveLoad * 95, now, 0.08);
+    }
+    if (this.heliBladeDepth) {
+      this.heliBladeDepth.gain.setTargetAtTime(0.32 + collectiveLoad * 0.20, now, 0.08);
+    }
+    if (this.heliTurbineOsc && this.heliTurbineGain) {
+      this.heliTurbineOsc.frequency.setTargetAtTime(240 + rotorRpm * 660 + collectiveLoad * 85, now, 0.12);
+      this.heliTurbineGain.gain.setTargetAtTime(0.018 + rotorRpm * 0.028, now, 0.10);
+    }
+  }
+
+  /** Crisp mechanical Ferrari flush door-handle click + light hinge release */
+  public playDoorOpen() {
+    if (!this.ctx || !this.masterGain || this.muted || this.stopped) return;
+    const now = this.ctx.currentTime;
+    const sr = this.ctx.sampleRate;
+    const len = Math.round(sr * 0.14);
+    const buf = this.ctx.createBuffer(1, len, sr);
+    const d = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) {
+      const t = i / sr;
+      // Sharp metallic unlatch click at t=0 + soft secondary mechanical detent at t=0.042s
+      const c1 = Math.exp(-t / 0.008) * (Math.sin(2 * Math.PI * 1650 * t) * 0.45 + (Math.random() * 2 - 1) * 0.55);
+      const t2 = t - 0.042;
+      const c2 = t2 > 0 ? Math.exp(-t2 / 0.012) * (Math.sin(2 * Math.PI * 920 * t2) * 0.5 + (Math.random() * 2 - 1) * 0.35) : 0;
+      d[i] = Math.tanh((c1 + c2 * 0.75) * 1.4) * 0.55;
+    }
+    const src = this.ctx.createBufferSource();
+    src.buffer = buf;
+    const filt = this.ctx.createBiquadFilter();
+    filt.type = 'bandpass';
+    filt.frequency.value = 1150;
+    filt.Q.value = 1.1;
+    const g = this.ctx.createGain();
+    g.gain.value = 0.65;
+    src.connect(filt);
+    filt.connect(g);
+    g.connect(this.masterGain);
+    src.start(now);
+  }
+
+  /** Deep solid Italian supercar door-shut cabin thump + crisp latch engagement */
+  public playDoorClose() {
+    if (!this.ctx || !this.masterGain || this.muted || this.stopped) return;
+    const now = this.ctx.currentTime;
+    const sr = this.ctx.sampleRate;
+    const len = Math.round(sr * 0.22);
+    const buf = this.ctx.createBuffer(1, len, sr);
+    const d = buf.getChannelData(0);
+    let lp = 0;
+    const cLp = 1 - Math.exp((-2 * Math.PI * 260) / sr);
+    for (let i = 0; i < len; i++) {
+      const t = i / sr;
+      const n = Math.random() * 2 - 1;
+      lp += cLp * (n - lp);
+      // Solid low cabin pressure thump (92 Hz -> 48 Hz drop) + crisp striker latch snap
+      const thump = Math.sin(2 * Math.PI * (92 - 42 * Math.min(1, t * 8)) * t) * Math.exp(-t / 0.045);
+      const latch = Math.exp(-t / 0.007) * (Math.sin(2 * Math.PI * 780 * t) * 0.4 + n * 0.45);
+      d[i] = Math.tanh((thump * 0.95 + lp * 1.1 + latch * 0.55) * 1.5) * 0.72;
+    }
+    const src = this.ctx.createBufferSource();
+    src.buffer = buf;
+    const g = this.ctx.createGain();
+    g.gain.value = 0.85;
+    src.connect(g);
+    g.connect(this.masterGain);
+    src.start(now);
+  }
+
+  /** Brief subtle V8 ignition flare when starting the Ferrari after closing the door */
+  public playIgnitionBark() {
+    if (!this.ctx || !this.engineBusGain || !this.samplesReady || this.muted || this.stopped) return;
+    this.triggerExhaustPop(0.04, 0.22, true);
   }
 
   public playCheckpointChime() {

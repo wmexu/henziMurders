@@ -34,8 +34,11 @@ function sampleVisualSurface(wx: number, wz: number): { y: number; surface: Surf
 // Authentic Ferrari 458 Italia 7-Speed F1-DCT Redline Speeds per Gear (9,000 RPM Redline!)
 const FERRARI_GEAR_MAX_KMH = [0, 64, 102, 145, 192, 242, 294, 352];
 import { henziaAudio } from '../../game/henziaAudio';
+import { chatFocusBridge } from '../../game/chatStore';
+import { syncHelicopterOccupants } from '../../game/henziaMultiplayer';
 import { HenziaSupercar, SupercarHandle } from './HenziaSupercar';
-import { OperativeAvatar } from '../OperativeAvatar';
+import { AnimState, OperativeAvatar } from '../OperativeAvatar';
+import { Operative } from '../../game/types';
 
 const WHEEL_RADIUS = 0.358;
 const MAX_FORWARD_MS = 82;   // ~295 km/h
@@ -64,11 +67,11 @@ export function VehicleController() {
   const mode = useHenziaStore((s) => s.mode);
   const carPaintId = useHenziaStore((s) => s.carPaintId);
   const headlightsOn = useHenziaStore((s) => s.headlightsOn);
+  const remotePlayerIds = useHenziaStore((s) => s.remotePlayerIds);
 
   const playerId = useGameStore((s) => s.playerId);
   const playerName = useGameStore((s) => s.playerName);
   const playerAccent = useGameStore((s) => s.playerAccent);
-  const playerAccessory = useGameStore((s) => s.playerAccessory);
   const playerCrouching = useGameStore((s) => s.playerCrouching);
   const cameraMode = useGameStore((s) => s.cameraMode);
   const escapeMenuOpen = useGameStore((s) => s.escapeMenuOpen);
@@ -81,11 +84,75 @@ export function VehicleController() {
   const supercarRef = useRef<SupercarHandle>(null);
   const smokeInstRef = useRef<THREE.InstancedMesh>(null);
 
-  // Synced React state for local OperativeAvatar when walking on foot (updates smoothly at 30Hz only when on foot!)
-  const [footState, setFootState] = useState<{ pos: [number, number, number]; yaw: number; speed: number }>({
-    pos: [HERO_CAR_SPAWN.x - 2.6, HERO_CAR_SPAWN.y, HERO_CAR_SPAWN.z],
+  // Zero-rerender mutable Operative object read directly by OperativeAvatar.useFrame at 60+ FPS!
+  const localOperativeRef = useRef({
+    id: playerId,
+    name: playerName,
+    role: 'innocent' as const,
+    isBot: false,
+    alive: true,
+    position: [HERO_CAR_SPAWN.x - 2.6, HERO_CAR_SPAWN.y, HERO_CAR_SPAWN.z] as [number, number, number],
     yaw: 0,
     speed: 0,
+    weaponEquipped: false,
+    crouching: playerCrouching,
+    grounded: true,
+    velY: 0,
+    accessory: 'none' as const,
+    suitAccent: playerAccent,
+  });
+  localOperativeRef.current.id = playerId;
+  localOperativeRef.current.name = playerName;
+  localOperativeRef.current.crouching = playerCrouching;
+  localOperativeRef.current.suitAccent = playerAccent;
+
+  const syncLocalOp = (x: number, y: number, z: number, yaw: number, speed: number, grounded: boolean, velY: number) => {
+    const op = localOperativeRef.current;
+    op.position[0] = x;
+    op.position[1] = y;
+    op.position[2] = z;
+    op.yaw = yaw;
+    op.speed = speed;
+    op.grounded = grounded;
+    op.velY = velY;
+  };
+
+  // Unified GTA VI Door-Opening & Boarding/Exiting Cinematic Sequence State
+  // Covers ALL vehicles & ALL seats: Own Ferrari (Driver), Friend's Ferrari (Passenger), & ALL 4 Helicopters (Seats 0/1/2)!
+  const [vehicleTrans, setVehicleTrans] = useState<'none' | 'entering' | 'exiting'>('none');
+  const [transSeated, setTransSeated] = useState(false);
+  const [transClip, setTransClip] = useState<AnimState | null>(null);
+  const [transScale, setTransScale] = useState(1.0);
+  const transRef = useRef<{
+    kind: 'none' | 'entering' | 'exiting';
+    targetKind: 'own_car' | 'friend_car' | 'heli';
+    targetId: string | null;
+    targetSeatIdx: number;
+    t: number;
+    startPos: THREE.Vector3;
+    doorPos: THREE.Vector3;
+    seatPos: THREE.Vector3;
+    startYaw: number;
+    doorYaw: number;
+    seatYaw: number;
+    openSfxPlayed: boolean;
+    closeSfxPlayed: boolean;
+    seatedSwitched: boolean;
+  }>({
+    kind: 'none',
+    targetKind: 'own_car',
+    targetId: null,
+    targetSeatIdx: 0,
+    t: 0,
+    startPos: new THREE.Vector3(),
+    doorPos: new THREE.Vector3(),
+    seatPos: new THREE.Vector3(),
+    startYaw: 0,
+    doorYaw: 0,
+    seatYaw: 0,
+    openSfxPlayed: false,
+    closeSfxPlayed: false,
+    seatedSwitched: false,
   });
 
   const smokePool = useMemo(
@@ -111,13 +178,17 @@ export function VehicleController() {
   const lastDragPos = useRef({ x: 0, y: 0 });
   const lastUnlockAt = useRef(0);
   const skipNextUnlockMenu = useRef(false);
+  const suppressAutoMenuUntil = useRef(0);
+  const unlockMenuTimerRef = useRef<number | null>(null);
 
-  // GTA VI Rigid-Anchor Camera Angles (ZERO X/Z position lag behind the car!)
+  // GTA VI / Roblox Spherical Orbit Camera Angles (ZERO up/down inversion! Negative pitch = slightly looking down!)
   const camYawRef = useRef(HERO_CAR_SPAWN.yaw);
-  const camPitchRef = useRef(0.14);
+  const camPitchRef = useRef(-0.14);
   const lastManualLookAt = useRef(0);
   const smoothCamBaseY = useRef(HERO_CAR_SPAWN.y);
   const smoothLaunchKick = useRef(0);
+  const nitroDepletedRef = useRef(false);
+  const nitroCooldownRef = useRef(0);
 
   // On-foot player physics & footsteps
   const footVelY = useRef(0);
@@ -125,7 +196,6 @@ export function VehicleController() {
   const currentEyeHeight = useRef(STAND_EYE_HEIGHT);
   const footBobPhase = useRef(0);
   const footStepTimer = useRef(0);
-  const avatarSyncAccum = useRef(0);
 
   // Car steering angular acceleration & suspension pitch smoothing (ZERO vertical bounce!)
   const prevSpeedRef = useRef(0);
@@ -162,12 +232,297 @@ export function VehicleController() {
     henziaRefs.footYaw = HERO_CAR_SPAWN.yaw;
     henziaRefs.footSpeed = 0;
     camYawRef.current = HERO_CAR_SPAWN.yaw;
-    camPitchRef.current = 0.14;
+    camPitchRef.current = -0.14;
     smoothCamBaseY.current = HERO_CAR_SPAWN.y;
+    nitroDepletedRef.current = false;
+    nitroCooldownRef.current = 0;
     activeGearRef.current = 1;
     shiftBlipRef.current = 0;
-    useHenziaStore.getState().setMode('driving');
+    henziaRefs.doorOpen = 0;
+    henziaRefs.doorOpenR = 0;
+    henziaRefs.boardingCarId = null;
+    henziaRefs.boardingCarDoorR = 0;
+    transRef.current.kind = 'none';
+    setVehicleTrans('none');
+    setTransSeated(false);
+    setTransClip(null);
+    setTransScale(1.0);
+    useHenziaStore.getState().setMode('driving', null, 0);
+    syncHelicopterOccupants();
   }, [respawnNonce]);
+
+  // Unified GTA VI Proximity-Only Enter / Exit Trigger (`F` / `E` & Mobile button — NEVER teleports a car!)
+  const triggerVehicleToggleRef = useRef<() => void>(() => {});
+  triggerVehicleToggleRef.current = () => {
+    if (transRef.current.kind !== 'none') return;
+    const st = useGameStore.getState();
+    const hz = useHenziaStore.getState();
+    henziaAudio.unlock();
+    st.setPlayerCrouching(false);
+
+    // Helper: compute live world door & seat anchors for ANY vehicle (own Ferrari, friend Ferrari, or any Helicopter seat!)
+    const computeLiveAnchors = (
+      tKind: 'own_car' | 'friend_car' | 'heli',
+      tId: string | null,
+      seatIdx: number,
+      outSeat: THREE.Vector3,
+      outDoor: THREE.Vector3
+    ): { vehicleYaw: number; seatedClip: AnimState; seatScale: number } => {
+      if (tKind === 'own_car') {
+        const yw = henziaRefs.carYaw;
+        const lx = -Math.cos(yw);
+        const lz = Math.sin(yw);
+        const fx = -Math.sin(yw);
+        const fz = -Math.cos(yw);
+        outSeat.set(henziaRefs.carPos.x + lx * 0.346 - fx * 0.025, henziaRefs.carPos.y, henziaRefs.carPos.z + lz * 0.346 - fz * 0.025);
+        const sd = resolveWorldCollisions(henziaRefs.carPos.x + lx * 1.58 - fx * 0.14, henziaRefs.carPos.z + lz * 1.58 - fz * 0.14, 0.52);
+        outDoor.set(sd.x, Math.max(0.05, sampleVisualSurface(sd.x, sd.z).y), sd.z);
+        return { vehicleYaw: yw, seatedClip: 'Drive', seatScale: 0.88 };
+      }
+      if (tKind === 'friend_car') {
+        const rv = tId ? henziaRefs.remoteVehicles.get(tId) : null;
+        const cx = rv ? rv.carX : henziaRefs.focusPos.x;
+        const cy = rv ? rv.carY : henziaRefs.focusPos.y;
+        const cz = rv ? rv.carZ : henziaRefs.focusPos.z;
+        const yw = rv ? rv.carYaw : henziaRefs.focusYaw;
+        const rx = Math.cos(yw);
+        const rz = -Math.sin(yw);
+        const fx = -Math.sin(yw);
+        const fz = -Math.cos(yw);
+        outSeat.set(cx + rx * 0.346 - fx * 0.025, cy, cz + rz * 0.346 - fz * 0.025);
+        const sd = resolveWorldCollisions(cx + rx * 1.62 - fx * 0.14, cz + rz * 1.62 - fz * 0.14, 0.52);
+        outDoor.set(sd.x, Math.max(0.05, sampleVisualSurface(sd.x, sd.z).y), sd.z);
+        return { vehicleYaw: yw, seatedClip: 'PassengerSeat', seatScale: 0.88 };
+      }
+      // Helicopter (3 seats: 0=Pilot front-right, 1=Co-Pilot front-left, 2=Rear Cabin left)
+      const h = tId ? henziaRefs.helicopters.find((item) => item.id === tId) : null;
+      const hx = h ? h.x : henziaRefs.focusPos.x;
+      const hy = h ? h.y : henziaRefs.focusPos.y;
+      const hzP = h ? h.z : henziaRefs.focusPos.z;
+      const yw = h ? h.yaw : henziaRefs.focusYaw;
+      const rx = Math.cos(yw);
+      const rz = -Math.sin(yw);
+      const fx = -Math.sin(yw);
+      const fz = -Math.cos(yw);
+      const localSeat =
+        seatIdx === 0 ? [0.44, 0.80, -2.42] : seatIdx === 1 ? [-0.44, 0.80, -2.42] : [0.0, 0.80, -1.32];
+      // Transform local [sx, sy, sz] where +X=right, -Z=forward into world space:
+      const fwdDist = -localSeat[2];
+      outSeat.set(hx + rx * localSeat[0] + fx * fwdDist, hy + localSeat[1], hzP + rz * localSeat[0] + fz * fwdDist);
+      const sideSign = seatIdx === 0 ? 1 : -1;
+      const doorFwd = seatIdx === 2 ? 1.35 : 2.15;
+      const sd = resolveWorldCollisions(hx + rx * (sideSign * 2.15) + fx * doorFwd, hzP + rz * (sideSign * 2.15) + fz * doorFwd, 0.55);
+      const gY = Math.max(0.05, sampleVisualSurface(sd.x, sd.z).y);
+      outDoor.set(sd.x, Math.max(gY, hy), sd.z);
+      return { vehicleYaw: yw, seatedClip: seatIdx === 0 ? 'HeliPilot' : 'PassengerSeat', seatScale: 0.84 };
+    };
+
+    // A. EXIT FROM OWN FERRARI (Driver) -> full hinged left door exit animation!
+    if (hz.mode === 'driving') {
+      const tr = transRef.current;
+      const info = computeLiveAnchors('own_car', null, 0, tr.seatPos, tr.doorPos);
+      tr.kind = 'exiting';
+      tr.targetKind = 'own_car';
+      tr.targetId = null;
+      tr.targetSeatIdx = 0;
+      tr.t = 0;
+      tr.startPos.copy(tr.seatPos);
+      tr.startYaw = info.vehicleYaw + Math.PI;
+      tr.seatYaw = info.vehicleYaw + Math.PI;
+      tr.doorYaw = info.vehicleYaw + Math.PI;
+      tr.openSfxPlayed = false;
+      tr.closeSfxPlayed = false;
+      tr.seatedSwitched = false;
+      setTransSeated(true);
+      setTransClip('Drive');
+      setTransScale(0.88);
+      syncLocalOp(tr.seatPos.x, tr.seatPos.y, tr.seatPos.z, tr.seatYaw, 0, true, 0);
+      setVehicleTrans('exiting');
+      return;
+    }
+
+    // B. EXIT FROM FRIEND'S FERRARI (Passenger right door) -> full hinged right door exit animation!
+    if (hz.mode === 'car_passenger') {
+      const tr = transRef.current;
+      const info = computeLiveAnchors('friend_car', hz.activeRideTargetId, 1, tr.seatPos, tr.doorPos);
+      tr.kind = 'exiting';
+      tr.targetKind = 'friend_car';
+      tr.targetId = hz.activeRideTargetId;
+      tr.targetSeatIdx = 1;
+      tr.t = 0;
+      tr.startPos.copy(tr.seatPos);
+      tr.startYaw = info.vehicleYaw + Math.PI;
+      tr.seatYaw = info.vehicleYaw + Math.PI;
+      tr.doorYaw = info.vehicleYaw + Math.PI;
+      tr.openSfxPlayed = false;
+      tr.closeSfxPlayed = false;
+      tr.seatedSwitched = false;
+      setTransSeated(true);
+      setTransClip('PassengerSeat');
+      setTransScale(0.88);
+      syncLocalOp(tr.seatPos.x, tr.seatPos.y, tr.seatPos.z, tr.seatYaw, 0, true, 0);
+      setVehicleTrans('exiting');
+      return;
+    }
+
+    // C. EXIT FROM HELICOPTER (Pilot or Passenger) -> full side cabin door exit animation (or mid-air bailout!)
+    if (hz.mode === 'heli_pilot' || hz.mode === 'heli_passenger') {
+      const h = hz.activeRideTargetId ? henziaRefs.helicopters.find((x) => x.id === hz.activeRideTargetId) : null;
+      const groundAtHeli = h ? Math.max(0.05, sampleVisualSurface(h.x, h.z).y) : 1.6;
+      const midAirBailout = Boolean(h && h.y > groundAtHeli + 1.8);
+
+      if (midAirBailout && h) {
+        // Mid-air bailout: swing cabin door open & drop cleanly into free-fall!
+        const sideSign = hz.activeSeatIdx === 0 ? 1 : -1;
+        if (sideSign > 0) h.doorOpenR = 1;
+        else h.doorOpenL = 1;
+        const sideX = Math.cos(h.yaw) * sideSign;
+        const sideZ = -Math.sin(h.yaw) * sideSign;
+        const ex = h.x + sideX * 2.6;
+        const ez = h.z + sideZ * 2.6;
+        henziaRefs.footPos.set(ex, h.y + 0.5, ez);
+        henziaRefs.footYaw = h.yaw + Math.PI;
+        henziaRefs.footSpeed = 0;
+        footVelY.current = -1.2;
+        footGrounded.current = false;
+        syncLocalOp(ex, h.y + 0.5, ez, henziaRefs.footYaw, 0, false, -1.2);
+        henziaAudio.playDoorOpen();
+        hz.setMode('on_foot', null, 0);
+        syncHelicopterOccupants();
+        return;
+      }
+
+      const tr = transRef.current;
+      const info = computeLiveAnchors('heli', hz.activeRideTargetId, hz.activeSeatIdx, tr.seatPos, tr.doorPos);
+      tr.kind = 'exiting';
+      tr.targetKind = 'heli';
+      tr.targetId = hz.activeRideTargetId;
+      tr.targetSeatIdx = hz.activeSeatIdx;
+      tr.t = 0;
+      tr.startPos.copy(tr.seatPos);
+      tr.startYaw = info.vehicleYaw + Math.PI;
+      tr.seatYaw = info.vehicleYaw + Math.PI;
+      tr.doorYaw = info.vehicleYaw + Math.PI;
+      tr.openSfxPlayed = false;
+      tr.closeSfxPlayed = false;
+      tr.seatedSwitched = false;
+      setTransSeated(true);
+      setTransClip(info.seatedClip);
+      setTransScale(0.84);
+      syncLocalOp(tr.seatPos.x, tr.seatPos.y, tr.seatPos.z, tr.seatYaw, 0, true, 0);
+      setVehicleTrans('exiting');
+      return;
+    }
+
+    // D. ON FOOT -> STRICT PROXIMITY BOARDING WITH FULL GTA VI DOOR-OPENING & CLIMB-IN ANIMATION FOR ALL VEHICLES!
+    const fx = henziaRefs.footPos.x;
+    const fy = henziaRefs.footPos.y;
+    const fz = henziaRefs.footPos.z;
+
+    type Candidate =
+      | { kind: 'own_car'; dist: number }
+      | { kind: 'friend_car'; dist: number; friendId: string }
+      | { kind: 'heli'; dist: number; heliId: string; seatIdx: number };
+
+    let best: Candidate | null = null;
+
+    const dOwn = Math.hypot(fx - henziaRefs.carPos.x, fz - henziaRefs.carPos.z);
+    if (dOwn <= 4.3) {
+      best = { kind: 'own_car', dist: dOwn };
+    }
+
+    for (const rv of henziaRefs.remoteVehicles.values()) {
+      const dFriend = Math.hypot(fx - rv.carX, fz - rv.carZ);
+      if (dFriend <= 4.6 && (!best || dFriend < best.dist)) {
+        let taken = false;
+        for (const other of henziaRefs.remoteVehicles.values()) {
+          if (other.mode === 'car_passenger' && other.rideTargetId === rv.id) taken = true;
+        }
+        if (!taken) {
+          best = { kind: 'friend_car', dist: dFriend, friendId: rv.id };
+        }
+      }
+    }
+
+    syncHelicopterOccupants();
+    for (let i = 0; i < henziaRefs.helicopters.length; i++) {
+      const h = henziaRefs.helicopters[i];
+      const dHeli = Math.hypot(fx - h.x, fy - h.y, fz - h.z);
+      if (dHeli <= 6.4 && (!best || dHeli < best.dist)) {
+        const freeSeat = !h.pilotId ? 0 : !h.seat1Id ? 1 : !h.seat2Id ? 2 : -1;
+        if (freeSeat !== -1) {
+          best = { kind: 'heli', dist: dHeli, heliId: h.id, seatIdx: freeSeat };
+        }
+      }
+    }
+
+    if (!best) return; // Far from any vehicle -> F does NOTHING!
+
+    const tKind = best.kind;
+    const tId = best.kind === 'friend_car' ? best.friendId : best.kind === 'heli' ? best.heliId : null;
+    const tSeat = best.kind === 'friend_car' ? 1 : best.kind === 'heli' ? best.seatIdx : 0;
+
+    const tr = transRef.current;
+    const info = computeLiveAnchors(tKind, tId, tSeat, tr.seatPos, tr.doorPos);
+    tr.kind = 'entering';
+    tr.targetKind = tKind;
+    tr.targetId = tId;
+    tr.targetSeatIdx = tSeat;
+    tr.t = 0;
+    tr.startPos.copy(henziaRefs.footPos);
+    tr.startYaw = henziaRefs.footYaw;
+    tr.doorYaw = Math.atan2(tr.seatPos.x - tr.doorPos.x, tr.seatPos.z - tr.doorPos.z);
+    tr.seatYaw = info.vehicleYaw + Math.PI;
+    tr.openSfxPlayed = false;
+    tr.closeSfxPlayed = false;
+    tr.seatedSwitched = false;
+    setTransSeated(false);
+    setTransClip('Walk');
+    setTransScale(1.0);
+    setVehicleTrans('entering');
+  };
+
+  // Dedicated `R` Key — Respawn / Summon Personal Ferrari 458 cleanly nearby upright on the road!
+  const triggerCarRespawnRef = useRef<() => void>(() => {});
+  triggerCarRespawnRef.current = () => {
+    if (transRef.current.kind !== 'none') return;
+    const hz = useHenziaStore.getState();
+    henziaAudio.unlock();
+    if (hz.mode === 'driving') {
+      const safe = resolveWorldCollisions(henziaRefs.carPos.x, henziaRefs.carPos.z, 2.2);
+      henziaRefs.carPos.set(safe.x, sampleVisualSurface(safe.x, safe.z).y, safe.z);
+      henziaRefs.speedMs = 0;
+      henziaRefs.speedKmh = 0;
+      henziaRefs.carVel.set(0, 0, 0);
+      henziaRefs.carPitch = 0;
+      henziaRefs.carRoll = 0;
+      smoothPitchRef.current = 0;
+      smoothRollRef.current = 0;
+    } else if (hz.mode === 'on_foot') {
+      const fwdX = -Math.sin(camYawRef.current);
+      const fwdZ = -Math.cos(camYawRef.current);
+      const targetX = henziaRefs.footPos.x + fwdX * 4.2;
+      const targetZ = henziaRefs.footPos.z + fwdZ * 4.2;
+      const safe = resolveWorldCollisions(targetX, targetZ, 2.2);
+      henziaRefs.carPos.set(safe.x, sampleVisualSurface(safe.x, safe.z).y, safe.z);
+      henziaRefs.carYaw = camYawRef.current + Math.PI * 0.5;
+      henziaRefs.speedMs = 0;
+      henziaRefs.speedKmh = 0;
+      henziaRefs.carVel.set(0, 0, 0);
+      henziaRefs.carPitch = 0;
+      henziaRefs.carRoll = 0;
+      henziaAudio.playIgnitionBark();
+    }
+  };
+
+  useEffect(() => {
+    henziaRefs.requestVehicleToggle = () => triggerVehicleToggleRef.current();
+    henziaRefs.requestCarRespawn = () => triggerCarRespawnRef.current();
+    return () => {
+      henziaRefs.requestVehicleToggle = null;
+      henziaRefs.requestCarRespawn = null;
+    };
+  }, []);
 
   // Clear stuck inputs when EscapeMenu or World Map opens
   const worldMapOpen = useHenziaStore((s) => s.worldMapOpen);
@@ -236,6 +591,21 @@ export function VehicleController() {
     lockEscapeKeyboard();
 
     const onKeyDown = (e: KeyboardEvent) => {
+      // Never pop Escape Menu on screenshots (Win+Shift+S / PrintScreen), Alt+Tab, Meta, or Slash chat!
+      if (
+        e.code === 'PrintScreen' ||
+        e.code === 'MetaLeft' ||
+        e.code === 'MetaRight' ||
+        e.code === 'AltLeft' ||
+        e.code === 'AltRight' ||
+        e.code === 'Slash' ||
+        e.key === '/' ||
+        e.metaKey ||
+        e.altKey
+      ) {
+        suppressAutoMenuUntil.current = performance.now() + 1200;
+        if (e.code === 'Slash' || e.key === '/') return;
+      }
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
       const st = useGameStore.getState();
       const hz = useHenziaStore.getState();
@@ -327,43 +697,12 @@ export function VehicleController() {
       keys.current[e.code] = true;
       if (e.repeat) return;
 
-      if (e.code === 'KeyF' || e.code === 'KeyE') {
-        if (hz.mode === 'driving') {
-          const leftX = -Math.cos(henziaRefs.carYaw) * 2.65;
-          const leftZ = Math.sin(henziaRefs.carYaw) * 2.65;
-          const safeExit = resolveWorldCollisions(henziaRefs.carPos.x + leftX, henziaRefs.carPos.z + leftZ, 0.6);
-          const fx = safeExit.x;
-          const fz = safeExit.z;
-          const fy = Math.max(0.05, sampleVisualSurface(fx, fz).y);
-          henziaRefs.footPos.set(fx, fy, fz);
-          henziaRefs.footYaw = henziaRefs.carYaw + Math.PI;
-          henziaRefs.footSpeed = 0;
-          camYawRef.current = henziaRefs.carYaw;
-          camPitchRef.current = 0.08;
-          footVelY.current = 0;
-          footGrounded.current = true;
-          setFootState({ pos: [fx, fy, fz], yaw: henziaRefs.carYaw, speed: 0 });
-          st.setPlayerCrouching(false);
-          hz.setMode('on_foot');
-        } else {
-          const d = henziaRefs.footPos.distanceTo(henziaRefs.carPos);
-          if (d < 8.5) {
-            st.setPlayerCrouching(false);
-            camYawRef.current = henziaRefs.carYaw;
-            camPitchRef.current = 0.14;
-            hz.setMode('driving');
-          } else {
-            const cx = henziaRefs.footPos.x + Math.cos(henziaRefs.footYaw) * 3.0;
-            const cz = henziaRefs.footPos.z - Math.sin(henziaRefs.footYaw) * 3.0;
-            henziaRefs.carPos.set(cx, sampleWorldGround(cx, cz).y + 0.075, cz);
-            henziaRefs.speedMs = 0;
-            henziaRefs.carVel.set(0, 0, 0);
-            st.setPlayerCrouching(false);
-            camYawRef.current = henziaRefs.carYaw;
-            camPitchRef.current = 0.14;
-            hz.setMode('driving');
-          }
-        }
+      if (e.code === 'KeyF') {
+        triggerVehicleToggleRef.current();
+      } else if (e.code === 'KeyE' && hz.mode !== 'heli_pilot') {
+        triggerVehicleToggleRef.current();
+      } else if (e.code === 'KeyR') {
+        triggerCarRespawnRef.current();
       } else if (e.code === 'KeyV') {
         st.toggleCameraMode();
       } else if (e.code === 'KeyC') {
@@ -383,15 +722,30 @@ export function VehicleController() {
       keys.current[e.code] = false;
     };
 
-    const onWindowBlur = () => clearAllKeys();
-    const onVisibilityChange = () => {
-      if (document.hidden) clearAllKeys();
+    const suppressAutoMenu = () => {
+      clearAllKeys();
+      suppressAutoMenuUntil.current = performance.now() + 1400;
+      if (unlockMenuTimerRef.current !== null) {
+        window.clearTimeout(unlockMenuTimerRef.current);
+        unlockMenuTimerRef.current = null;
+      }
     };
+
+    const onWindowBlur = () => suppressAutoMenu();
+    const onVisibilityChange = () => {
+      if (document.hidden) suppressAutoMenu();
+    };
+    const onPageHide = () => suppressAutoMenu();
 
     const onPointerLockChange = () => {
       const locked = document.pointerLockElement === gl.domElement;
       const st = useGameStore.getState();
       st.setPointerLocked(locked);
+
+      if (unlockMenuTimerRef.current !== null) {
+        window.clearTimeout(unlockMenuTimerRef.current);
+        unlockMenuTimerRef.current = null;
+      }
 
       if (locked) {
         skipNextUnlockMenu.current = false;
@@ -400,15 +754,48 @@ export function VehicleController() {
       }
 
       clearAllKeys();
-      if (skipNextUnlockMenu.current || st.freeCursor || useHenziaStore.getState().worldMapOpen) {
+      const now = performance.now();
+      if (
+        skipNextUnlockMenu.current ||
+        chatFocusBridge.skipNextUnlockMenu ||
+        chatFocusBridge.chatInputActive ||
+        now < chatFocusBridge.suppressUnlockUntil ||
+        now < suppressAutoMenuUntil.current ||
+        document.hidden ||
+        !document.hasFocus() ||
+        st.freeCursor ||
+        useHenziaStore.getState().worldMapOpen
+      ) {
         skipNextUnlockMenu.current = false;
+        chatFocusBridge.skipNextUnlockMenu = false;
         return;
       }
 
-      if (st.screen === 'in_server' && st.sceneReady && !st.escapeMenuOpen) {
-        lastUnlockAt.current = performance.now();
-        st.setEscapeMenuOpen(true);
-      }
+      // Defer 75ms so OS screenshot (Win+Shift+S), Alt+Tab, tab switch, or tab close ALWAYS triggers blur/hidden first
+      // and NEVER pops up the Escape Menu! Only an intentional in-focus Escape press opens the menu.
+      unlockMenuTimerRef.current = window.setTimeout(() => {
+        unlockMenuTimerRef.current = null;
+        const cur = useGameStore.getState();
+        const t = performance.now();
+        if (
+          document.pointerLockElement === gl.domElement ||
+          document.hidden ||
+          !document.hasFocus() ||
+          t < suppressAutoMenuUntil.current ||
+          t < chatFocusBridge.suppressUnlockUntil ||
+          chatFocusBridge.chatInputActive ||
+          document.activeElement instanceof HTMLInputElement ||
+          document.activeElement instanceof HTMLTextAreaElement ||
+          cur.freeCursor ||
+          useHenziaStore.getState().worldMapOpen
+        ) {
+          return;
+        }
+        if (cur.screen === 'in_server' && cur.sceneReady && !cur.escapeMenuOpen) {
+          lastUnlockAt.current = t;
+          cur.setEscapeMenuOpen(true);
+        }
+      }, 75);
     };
 
     const onMouseMove = (e: MouseEvent) => {
@@ -416,19 +803,23 @@ export function VehicleController() {
       const hz = useHenziaStore.getState();
       if (st.escapeMenuOpen || st.freeCursor || hz.worldMapOpen) return;
       const sens = 0.0006 + st.mouseSensitivity * 0.00032;
-      const maxPitch = hz.mode === 'driving' ? 0.65 : 1.25;
-      const minPitch = hz.mode === 'driving' ? -0.08 : -1.25;
+      const isVehCam = hz.mode !== 'on_foot';
+      // 100% Exact Roblox Camera Pitch everywhere (ZERO up/down inversion!):
+      //   Mouse UP (movementY < 0) -> camPitch INCREASES -> look UP toward sky & skyscrapers!
+      //   Mouse DOWN (movementY > 0) -> camPitch DECREASES -> look DOWN toward car & street!
+      const maxPitch = isVehCam ? 0.62 : 1.25;
+      const minPitch = isVehCam ? -0.92 : -1.25;
 
       if (document.pointerLockElement === gl.domElement) {
         camYawRef.current -= e.movementX * sens;
-        camPitchRef.current = Math.max(minPitch, Math.min(maxPitch, camPitchRef.current + e.movementY * sens * (hz.mode === 'driving' ? 0.85 : -1)));
+        camPitchRef.current = Math.max(minPitch, Math.min(maxPitch, camPitchRef.current - e.movementY * sens));
         lastManualLookAt.current = performance.now();
       } else if (isDraggingLook.current) {
         const dx = e.clientX - lastDragPos.current.x;
         const dy = e.clientY - lastDragPos.current.y;
         lastDragPos.current = { x: e.clientX, y: e.clientY };
         camYawRef.current -= dx * (sens * 1.8);
-        camPitchRef.current = Math.max(minPitch, Math.min(maxPitch, camPitchRef.current + dy * (sens * 1.6) * (hz.mode === 'driving' ? 0.85 : -1)));
+        camPitchRef.current = Math.max(minPitch, Math.min(maxPitch, camPitchRef.current - dy * (sens * 1.6)));
         lastManualLookAt.current = performance.now();
       }
     };
@@ -456,6 +847,8 @@ export function VehicleController() {
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
     window.addEventListener('blur', onWindowBlur);
+    window.addEventListener('pagehide', onPageHide);
+    window.addEventListener('beforeunload', onPageHide);
     document.addEventListener('visibilitychange', onVisibilityChange);
     document.addEventListener('pointerlockchange', onPointerLockChange);
     window.addEventListener('mousemove', onMouseMove);
@@ -465,7 +858,13 @@ export function VehicleController() {
     return () => {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
+      if (unlockMenuTimerRef.current !== null) {
+        window.clearTimeout(unlockMenuTimerRef.current);
+        unlockMenuTimerRef.current = null;
+      }
       window.removeEventListener('blur', onWindowBlur);
+      window.removeEventListener('pagehide', onPageHide);
+      window.removeEventListener('beforeunload', onPageHide);
       document.removeEventListener('visibilitychange', onVisibilityChange);
       document.removeEventListener('pointerlockchange', onPointerLockChange);
       window.removeEventListener('mousemove', onMouseMove);
@@ -480,16 +879,17 @@ export function VehicleController() {
     const hz = useHenziaStore.getState();
     const activePlay = !gs.escapeMenuOpen && !hz.worldMapOpen && gs.sceneReady;
 
-    // 1. Consume Mobile Touch Camera Drag smoothly
+    // 1. Consume Mobile Touch Camera Drag smoothly (exact Roblox non-inverted pitch!)
     const mob = worldRefs.mobileInput;
     if (activePlay && (mob.lookDeltaX !== 0 || mob.lookDeltaY !== 0)) {
       const touchSens = 0.0022 + gs.mouseSensitivity * 0.00052;
-      const maxPitch = hz.mode === 'driving' ? 0.65 : 1.25;
-      const minPitch = hz.mode === 'driving' ? -0.08 : -1.25;
+      const isVeh = hz.mode !== 'on_foot';
+      const maxPitch = isVeh ? 0.62 : 1.25;
+      const minPitch = isVeh ? -0.92 : -1.25;
       camYawRef.current -= mob.lookDeltaX * touchSens;
       camPitchRef.current = Math.max(
         minPitch,
-        Math.min(maxPitch, camPitchRef.current + mob.lookDeltaY * touchSens * (hz.mode === 'driving' ? 0.85 : -1))
+        Math.min(maxPitch, camPitchRef.current - mob.lookDeltaY * touchSens)
       );
       mob.lookDeltaX = 0;
       mob.lookDeltaY = 0;
@@ -501,7 +901,8 @@ export function VehicleController() {
     // ------------------------------------------------------------------------
     const k = keys.current;
     const touch = henziaRefs.touchInput;
-    const drivingActive = activePlay && hz.mode === 'driving';
+    const inTrans = transRef.current.kind !== 'none';
+    const drivingActive = activePlay && hz.mode === 'driving' && !inTrans;
     const joyGas = drivingActive && mob.joyY > 0.12 ? mob.joyY : 0;
     const joyBrake = drivingActive && mob.joyY < -0.12 ? -mob.joyY : 0;
 
@@ -516,9 +917,28 @@ export function VehicleController() {
     let speed = henziaRefs.speedMs;
     const absSpeed = Math.abs(speed);
 
-    const nitroActive = wantsBoost && rawThrottle > 0.1 && henziaRefs.nitro > 3;
-    if (nitroActive) henziaRefs.nitro = Math.max(0, henziaRefs.nitro - dt * 24);
-    else henziaRefs.nitro = Math.min(100, henziaRefs.nitro + dt * 9.5);
+    // Hysteresis-latched Nitro boost: NEVER flickers or shakes camera when holding Shift on empty tank!
+    if (!wantsBoost) {
+      if (henziaRefs.nitro >= 16) nitroDepletedRef.current = false;
+    } else if (nitroDepletedRef.current && henziaRefs.nitro >= 32) {
+      nitroDepletedRef.current = false;
+    }
+    const canBoost = wantsBoost && rawThrottle > 0.1 && !nitroDepletedRef.current && henziaRefs.nitro > 0.5;
+    const nitroActive = canBoost;
+    if (nitroActive) {
+      henziaRefs.nitro = Math.max(0, henziaRefs.nitro - dt * 24);
+      nitroCooldownRef.current = 0.85;
+      if (henziaRefs.nitro <= 0.5) {
+        henziaRefs.nitro = 0;
+        nitroDepletedRef.current = true;
+      }
+    } else {
+      if (nitroCooldownRef.current > 0) {
+        nitroCooldownRef.current = Math.max(0, nitroCooldownRef.current - dt);
+      } else if (!wantsBoost || nitroDepletedRef.current) {
+        henziaRefs.nitro = Math.min(100, henziaRefs.nitro + dt * 11.0);
+      }
+    }
     henziaRefs.nitroActive = nitroActive;
 
     const maxSpeed = nitroActive ? MAX_NITRO_MS : MAX_FORWARD_MS;
@@ -560,6 +980,273 @@ export function VehicleController() {
       speed *= Math.max(0.85, 1 - dt * 2.2);
     }
 
+    if (inTrans && absSpeed > 0.15) {
+      // Smoothly bring Ferrari to a halt during door-opening exit animation!
+      speed *= Math.max(0, 1 - dt * 7.5);
+      if (Math.abs(speed) < 0.15) speed = 0;
+      braking = true;
+    }
+
+    // ------------------------------------------------------------------------
+    // 2A. UNIFIED GTA VI DOOR-OPENING + BOARDING / EXITING ANIMATION TIMELINE!
+    //     Works identically for Own Ferrari (Driver), Friend's Ferrari (Passenger), AND ALL 4 Helicopters (3 Seats)!
+    // ------------------------------------------------------------------------
+    const tr = transRef.current;
+
+    const refreshActiveTransAnchors = (): {
+      vehYaw: number;
+      seatedClip: AnimState;
+      targetScale: number;
+      applyDoor: (val: number) => void;
+    } => {
+      if (tr.targetKind === 'own_car') {
+        const yw = henziaRefs.carYaw;
+        const lx = -Math.cos(yw);
+        const lz = Math.sin(yw);
+        const fx = -Math.sin(yw);
+        const fz = -Math.cos(yw);
+        tr.seatPos.set(henziaRefs.carPos.x + lx * 0.346 - fx * 0.025, henziaRefs.carPos.y, henziaRefs.carPos.z + lz * 0.346 - fz * 0.025);
+        const so = resolveWorldCollisions(henziaRefs.carPos.x + lx * 1.62 - fx * 0.14, henziaRefs.carPos.z + lz * 1.62 - fz * 0.14, 0.52);
+        tr.doorPos.set(so.x, Math.max(0.05, sampleVisualSurface(so.x, so.z).y), so.z);
+        return {
+          vehYaw: yw,
+          seatedClip: 'Drive',
+          targetScale: 0.88,
+          applyDoor: (v) => {
+            henziaRefs.doorOpen = v;
+          },
+        };
+      }
+      if (tr.targetKind === 'friend_car') {
+        const rv = tr.targetId ? henziaRefs.remoteVehicles.get(tr.targetId) : null;
+        const cx = rv ? rv.carX : henziaRefs.focusPos.x;
+        const cy = rv ? rv.carY : henziaRefs.focusPos.y;
+        const cz = rv ? rv.carZ : henziaRefs.focusPos.z;
+        const yw = rv ? rv.carYaw : henziaRefs.focusYaw;
+        const rx = Math.cos(yw);
+        const rz = -Math.sin(yw);
+        const fx = -Math.sin(yw);
+        const fz = -Math.cos(yw);
+        tr.seatPos.set(cx + rx * 0.346 - fx * 0.025, cy, cz + rz * 0.346 - fz * 0.025);
+        const so = resolveWorldCollisions(cx + rx * 1.66 - fx * 0.14, cz + rz * 1.66 - fz * 0.14, 0.52);
+        tr.doorPos.set(so.x, Math.max(0.05, sampleVisualSurface(so.x, so.z).y), so.z);
+        return {
+          vehYaw: yw,
+          seatedClip: 'PassengerSeat',
+          targetScale: 0.88,
+          applyDoor: (v) => {
+            henziaRefs.boardingCarId = v > 0.005 ? tr.targetId : null;
+            henziaRefs.boardingCarDoorR = v;
+          },
+        };
+      }
+      const h = tr.targetId ? henziaRefs.helicopters.find((item) => item.id === tr.targetId) : null;
+      const hx = h ? h.x : henziaRefs.focusPos.x;
+      const hy = h ? h.y : henziaRefs.focusPos.y;
+      const hzP = h ? h.z : henziaRefs.focusPos.z;
+      const yw = h ? h.yaw : henziaRefs.focusYaw;
+      const rx = Math.cos(yw);
+      const rz = -Math.sin(yw);
+      const fx = -Math.sin(yw);
+      const fz = -Math.cos(yw);
+      const sIdx = tr.targetSeatIdx;
+      const localSeat = sIdx === 0 ? [0.44, 0.80, -2.42] : sIdx === 1 ? [-0.44, 0.80, -2.42] : [0.0, 0.80, -1.32];
+      const fwdDist = -localSeat[2];
+      tr.seatPos.set(hx + rx * localSeat[0] + fx * fwdDist, hy + localSeat[1], hzP + rz * localSeat[0] + fz * fwdDist);
+      const sideSign = sIdx === 0 ? 1 : -1;
+      const doorFwd = sIdx === 2 ? 1.35 : 2.15;
+      const so = resolveWorldCollisions(hx + rx * (sideSign * 2.18) + fx * doorFwd, hzP + rz * (sideSign * 2.18) + fz * doorFwd, 0.55);
+      tr.doorPos.set(so.x, Math.max(0.05, sampleVisualSurface(so.x, so.z).y), so.z);
+      return {
+        vehYaw: yw,
+        seatedClip: sIdx === 0 ? 'HeliPilot' : 'PassengerSeat',
+        targetScale: 0.84,
+        applyDoor: (v) => {
+          if (!h) return;
+          if (sideSign > 0) h.doorOpenR = v;
+          else h.doorOpenL = v;
+        },
+      };
+    };
+
+    if (tr.kind === 'entering') {
+      tr.t += dt;
+      const info = refreshActiveTransAnchors();
+      tr.seatYaw = info.vehYaw + Math.PI;
+      tr.doorYaw = Math.atan2(tr.seatPos.x - tr.doorPos.x, tr.seatPos.z - tr.doorPos.z);
+
+      // 0.00..0.38s: Walk smoothly right up to open vehicle door while hinged door swings open!
+      // 0.38..0.90s: Duck into CrouchIdle -> climb over sill / up helicopter step -> settle into seat pose!
+      // 0.90..1.24s: Seated inside vehicle while door pulls cleanly shut!
+      const openCurve = THREE.MathUtils.smoothstep(tr.t, 0.03, 0.36);
+      const closeCurve = THREE.MathUtils.smoothstep(tr.t, 0.92, 1.21);
+      info.applyDoor(Math.max(0, Math.min(1, openCurve * (1 - closeCurve))));
+
+      if (!tr.openSfxPlayed && tr.t >= 0.04) {
+        tr.openSfxPlayed = true;
+        henziaAudio.playDoorOpen();
+      }
+      if (!tr.closeSfxPlayed && tr.t >= 1.12) {
+        tr.closeSfxPlayed = true;
+        henziaAudio.playDoorClose();
+        if (tr.targetKind === 'own_car') henziaAudio.playIgnitionBark();
+      }
+
+      if (tr.t < 0.38) {
+        const u = THREE.MathUtils.smoothstep(tr.t, 0, 0.38);
+        henziaRefs.footPos.lerpVectors(tr.startPos, tr.doorPos, u);
+        let dy = tr.doorYaw - tr.startYaw;
+        while (dy > Math.PI) dy -= Math.PI * 2;
+        while (dy < -Math.PI) dy += Math.PI * 2;
+        henziaRefs.footYaw = tr.startYaw + dy * u;
+        henziaRefs.footSpeed = 2.6;
+        setTransScale(1.0);
+        syncLocalOp(henziaRefs.footPos.x, henziaRefs.footPos.y, henziaRefs.footPos.z, henziaRefs.footYaw, 2.6, true, 0);
+      } else if (tr.t < 0.90) {
+        const u = THREE.MathUtils.smoothstep(tr.t, 0.38, 0.90);
+        if (u > 0.50 && !tr.seatedSwitched) {
+          tr.seatedSwitched = true;
+          setTransClip(info.seatedClip);
+        } else if (u <= 0.50) {
+          setTransClip('CrouchIdle');
+        }
+        henziaRefs.footPos.lerpVectors(tr.doorPos, tr.seatPos, u);
+        // Natural step-over-sill / helicopter cabin step arc!
+        henziaRefs.footPos.y += Math.sin(u * Math.PI) * (tr.targetKind === 'heli' ? 0.24 : 0.12);
+        let dy = tr.seatYaw - tr.doorYaw;
+        while (dy > Math.PI) dy -= Math.PI * 2;
+        while (dy < -Math.PI) dy += Math.PI * 2;
+        henziaRefs.footYaw = tr.doorYaw + dy * u;
+        henziaRefs.footSpeed = 0;
+        setTransScale(THREE.MathUtils.lerp(1.0, info.targetScale, u));
+        syncLocalOp(henziaRefs.footPos.x, henziaRefs.footPos.y, henziaRefs.footPos.z, henziaRefs.footYaw, 0, true, 0);
+      } else {
+        // Seated inside vehicle while door slams shut!
+        if (!transSeated) setTransSeated(true);
+        setTransClip(info.seatedClip);
+        setTransScale(info.targetScale);
+        // For friend Ferrari or helicopter, commit seat mode right as door starts closing so character sits cleanly inside vehicle hierarchy!
+        if (tr.targetKind === 'friend_car' && hz.mode !== 'car_passenger') {
+          hz.setMode('car_passenger', tr.targetId, 1);
+        } else if (tr.targetKind === 'heli' && hz.mode === 'on_foot') {
+          hz.setMode(tr.targetSeatIdx === 0 ? 'heli_pilot' : 'heli_passenger', tr.targetId, tr.targetSeatIdx);
+          syncHelicopterOccupants();
+        }
+      }
+
+      if (tr.t >= 1.24) {
+        info.applyDoor(0);
+        const doneKind = tr.targetKind;
+        const doneId = tr.targetId;
+        const doneSeat = tr.targetSeatIdx;
+        tr.kind = 'none';
+        setVehicleTrans('none');
+        setTransSeated(false);
+        setTransClip(null);
+        setTransScale(1.0);
+        if (doneKind === 'own_car') {
+          camYawRef.current = henziaRefs.carYaw;
+          camPitchRef.current = -0.14;
+          hz.setMode('driving', null, 0);
+        } else if (doneKind === 'friend_car') {
+          camYawRef.current = info.vehYaw;
+          camPitchRef.current = -0.14;
+          hz.setMode('car_passenger', doneId, 1);
+        } else {
+          camYawRef.current = info.vehYaw;
+          camPitchRef.current = -0.22;
+          hz.setMode(doneSeat === 0 ? 'heli_pilot' : 'heli_passenger', doneId, doneSeat);
+          syncHelicopterOccupants();
+        }
+      }
+    } else if (tr.kind === 'exiting') {
+      tr.t += dt;
+      const info = refreshActiveTransAnchors();
+      tr.seatYaw = info.vehYaw + Math.PI;
+
+      const openCurve = THREE.MathUtils.smoothstep(tr.t, 0.02, 0.34);
+      const closeCurve = THREE.MathUtils.smoothstep(tr.t, 0.84, 1.12);
+      info.applyDoor(Math.max(0, Math.min(1, openCurve * (1 - closeCurve))));
+
+      if (!tr.openSfxPlayed && tr.t >= 0.03) {
+        tr.openSfxPlayed = true;
+        henziaAudio.playDoorOpen();
+      }
+      if (!tr.closeSfxPlayed && tr.t >= 1.04) {
+        tr.closeSfxPlayed = true;
+        henziaAudio.playDoorClose();
+      }
+
+      if (tr.t >= 0.34 && !tr.seatedSwitched) {
+        tr.seatedSwitched = true;
+        henziaRefs.footPos.copy(tr.seatPos);
+        henziaRefs.footYaw = tr.seatYaw;
+        setTransClip(info.seatedClip);
+        setTransScale(info.targetScale);
+        syncLocalOp(tr.seatPos.x, tr.seatPos.y, tr.seatPos.z, tr.seatYaw, 0, true, 0);
+        setTransSeated(false);
+        // Release remote vehicle / helicopter seat smoothly right as character steps out into world!
+        if (tr.targetKind !== 'own_car') {
+          hz.setMode('on_foot', null, 0);
+          syncHelicopterOccupants();
+        }
+      }
+
+      if (tr.t >= 0.34 && tr.t < 0.86) {
+        const u = THREE.MathUtils.smoothstep(tr.t, 0.34, 0.86);
+        henziaRefs.footPos.lerpVectors(tr.seatPos, tr.doorPos, u);
+        henziaRefs.footPos.y += Math.sin(u * Math.PI) * (tr.targetKind === 'heli' ? 0.22 : 0.12);
+        henziaRefs.footYaw = tr.seatYaw;
+        henziaRefs.footSpeed = u > 0.35 && u < 0.85 ? 1.8 : 0;
+
+        if (u > 0.82) setTransClip('Idle');
+        else if (u > 0.44) setTransClip('Walk');
+        else if (u > 0.05) setTransClip('CrouchIdle');
+
+        setTransScale(THREE.MathUtils.lerp(info.targetScale, 1.0, u));
+        syncLocalOp(henziaRefs.footPos.x, henziaRefs.footPos.y, henziaRefs.footPos.z, henziaRefs.footYaw, henziaRefs.footSpeed, true, 0);
+      } else if (tr.t >= 0.86) {
+        henziaRefs.footPos.copy(tr.doorPos);
+        henziaRefs.footYaw = tr.seatYaw;
+        henziaRefs.footSpeed = 0;
+        syncLocalOp(tr.doorPos.x, tr.doorPos.y, tr.doorPos.z, henziaRefs.footYaw, 0, true, 0);
+        setTransClip('Idle');
+        setTransScale(1.0);
+      }
+
+      if (tr.t >= 1.14) {
+        info.applyDoor(0);
+        tr.kind = 'none';
+        henziaRefs.footPos.copy(tr.doorPos);
+        henziaRefs.footYaw = tr.seatYaw;
+        henziaRefs.footSpeed = 0;
+        footVelY.current = 0;
+        footGrounded.current = true;
+        henziaRefs.footGrounded = true;
+        henziaRefs.footVelY = 0;
+        camYawRef.current = info.vehYaw;
+        camPitchRef.current = 0.08;
+        syncLocalOp(tr.doorPos.x, tr.doorPos.y, tr.doorPos.z, henziaRefs.footYaw, 0, true, 0);
+        setVehicleTrans('none');
+        setTransSeated(false);
+        setTransClip(null);
+        setTransScale(1.0);
+        hz.setMode('on_foot', null, 0);
+        syncHelicopterOccupants();
+      }
+    } else {
+      if (henziaRefs.doorOpen > 0.001) henziaRefs.doorOpen = Math.max(0, henziaRefs.doorOpen - dt * 4);
+      if (henziaRefs.boardingCarDoorR > 0.001) {
+        henziaRefs.boardingCarDoorR = Math.max(0, henziaRefs.boardingCarDoorR - dt * 4);
+        if (henziaRefs.boardingCarDoorR <= 0.001) henziaRefs.boardingCarId = null;
+      }
+      for (let i = 0; i < henziaRefs.helicopters.length; i++) {
+        const hh = henziaRefs.helicopters[i];
+        if (hh.doorOpenL > 0.001) hh.doorOpenL = Math.max(0, hh.doorOpenL - dt * 2.5);
+        if (hh.doorOpenR > 0.001) hh.doorOpenR = Math.max(0, hh.doorOpenR - dt * 2.5);
+      }
+    }
+
     // 1. Snappy, Fast Front-Wheel Steering Rack (responsive lock-to-lock, zero sluggish lag!)
     const maxSteerVisual = 0.56 * (1.0 - Math.min(0.56, absSpeed / 105));
     const targetSteer = steerInput * maxSteerVisual;
@@ -574,20 +1261,32 @@ export function VehicleController() {
       steerVelRef.current = 0;
     }
 
-    // 2. High-Speed 900-Degree Left / 900-Degree Right Cockpit Steering Wheel (-5*PI .. +5*PI = -900 deg .. +900 deg!)
-    //    Spins rapidly with crisp angular acceleration & fast return-to-center even at high road speeds!
-    const MAX_WHEEL_RAD = Math.PI * 5.0; // Exactly 900 degrees left (+900°) and 900 degrees right (-900°)!
-    const targetWheelRad = steerInput * MAX_WHEEL_RAD;
-    const wheelStiff = isActivelySteering ? 42.0 : 48.0 + Math.min(35.0, absSpeed * 0.8);
-    const wheelDamp = isActivelySteering ? 10.5 : 11.5;
-    const wheelAccel = (targetWheelRad - henziaRefs.steeringWheelRad) * wheelStiff - wheelSpinVelRef.current * wheelDamp;
-    wheelSpinVelRef.current = Math.max(-44, Math.min(44, wheelSpinVelRef.current + wheelAccel * dt));
+    // 2. TRUE GTA VI ±450° REAL HUMAN-HAND STEERING WHEEL KINEMATICS (-2.5π .. +2.5π = -450° .. +450°!)
+    //    Models real human arm acceleration (42 rad/s²), authentic peak hand-over-hand speed (11.6 rad/s ≈ 665°/s),
+    //    and critically-damped precision approach deceleration (ZERO robotic snap, ZERO rubber-band overshoot!)
+    const MAX_WHEEL_RAD = Math.PI * 2.5; // Exactly 450° left (+450°) and 450° right (-450°)!
+    const highSpeedLockScale = handbrake ? 1.0 : 1.0 - Math.min(0.58, Math.max(0, (absSpeed - 28) / 88));
+    const targetWheelRad = steerInput * MAX_WHEEL_RAD * highSpeedLockScale;
+    const wheelErr = targetWheelRad - henziaRefs.steeringWheelRad;
+    const absWheelErr = Math.abs(wheelErr);
+
+    const maxHandSpeed = isActivelySteering
+      ? 8.4 // ~480 deg/s natural weighted Ferrari hydraulic human hand speed (zero robotic snapping!)
+      : 5.2 + Math.min(6.4, absSpeed * 0.24);
+    const handAccel = isActivelySteering ? 28.0 : 26.0 + Math.min(22.0, absSpeed * 0.5);
+    const handDecel = isActivelySteering ? 32.0 : 30.0;
+
+    const desiredHandVel =
+      absWheelErr > 0.002 ? Math.sign(wheelErr) * Math.min(maxHandSpeed, Math.sqrt(2 * handDecel * absWheelErr)) : 0;
+    const maxDv = handAccel * dt;
+    const dv = Math.max(-maxDv, Math.min(maxDv, desiredHandVel - wheelSpinVelRef.current));
+    wheelSpinVelRef.current += dv;
     henziaRefs.steeringWheelRad = Math.max(
       -MAX_WHEEL_RAD,
       Math.min(MAX_WHEEL_RAD, henziaRefs.steeringWheelRad + wheelSpinVelRef.current * dt)
     );
-    if (!isActivelySteering && Math.abs(henziaRefs.steeringWheelRad) < 0.01 && Math.abs(wheelSpinVelRef.current) < 0.05) {
-      henziaRefs.steeringWheelRad = 0;
+    if (absWheelErr < 0.004 && Math.abs(wheelSpinVelRef.current) < 0.06) {
+      henziaRefs.steeringWheelRad = targetWheelRad;
       wheelSpinVelRef.current = 0;
     }
 
@@ -769,9 +1468,20 @@ export function VehicleController() {
       carGroupRef.current.quaternion.copy(tmpCarQuat);
     }
 
+    // Check if any online friend is opening OUR Ferrari's right-hand passenger door!
+    let myPassDoorR = 0;
+    for (const rv of henziaRefs.remoteVehicles.values()) {
+      if (rv.boardingCarId === gs.playerId && (rv.boardingCarDoorR ?? 0) > myPassDoorR) {
+        myPassDoorR = rv.boardingCarDoorR ?? 0;
+      }
+    }
+    henziaRefs.doorOpenR = myPassDoorR;
+
     supercarRef.current?.setTelemetry({
       steerAngle: henziaRefs.steerAngle,
       steeringWheelRad: henziaRefs.steeringWheelRad,
+      doorOpen: henziaRefs.doorOpen,
+      doorOpenR: myPassDoorR,
       wheelSpin: henziaRefs.wheelSpin,
       braking,
       reversing,
@@ -782,7 +1492,7 @@ export function VehicleController() {
       suspensionY: 0,
     });
 
-    const distToCar = hz.mode === 'on_foot' ? henziaRefs.footPos.distanceTo(henziaRefs.carPos) : 0;
+    const distToCar = hz.mode === 'driving' ? 0 : henziaRefs.focusPos.distanceTo(henziaRefs.carPos);
     henziaAudio.update(
       henziaRefs.rpm,
       rawThrottle,
@@ -796,9 +1506,123 @@ export function VehicleController() {
     );
 
     // ------------------------------------------------------------------------
+    // 2D. REALISTIC GTA VI HELICOPTER FLIGHT PHYSICS (WHEN PILOTING ANY OF THE 4 HELIS!)
+    // ------------------------------------------------------------------------
+    let nearestHeliDist = 9999;
+    let nearestHeliRpm = 0;
+    let nearestHeliLoad = 0;
+    let nearestHeliSpeedKmh = 0;
+
+    if (hz.mode === 'heli_pilot' && hz.activeRideTargetId) {
+      const h = henziaRefs.helicopters.find((x) => x.id === hz.activeRideTargetId);
+      if (h) {
+        // 1. Turbine spool-up (0 -> 1 over ~2.1s)
+        h.rotorRpm = Math.min(1, h.rotorRpm + dt * 0.48);
+
+        const climbIn = activePlay ? (k.Space || touch.heliUp ? 1 : 0) : 0;
+        const descendIn = activePlay ? (k.ShiftLeft || k.ShiftRight || k.KeyC || touch.heliDown ? 1 : 0) : 0;
+        const pitchFwdIn = activePlay ? Math.max(k.KeyW || k.ArrowUp ? 1 : 0, mob.joyY > 0.1 ? mob.joyY : 0) : 0;
+        const pitchBackIn = activePlay ? Math.max(k.KeyS || k.ArrowDown ? 1 : 0, mob.joyY < -0.1 ? -mob.joyY : 0) : 0;
+        const bankLeftIn = activePlay ? Math.max(k.KeyA || k.ArrowLeft ? 1 : 0, mob.joyX < -0.1 ? -mob.joyX : 0) : 0;
+        const bankRightIn = activePlay ? Math.max(k.KeyD || k.ArrowRight ? 1 : 0, mob.joyX > 0.1 ? mob.joyX : 0) : 0;
+        const yawLeftIn = activePlay && k.KeyQ ? 1 : 0;
+        const yawRightIn = activePlay && k.KeyE ? 1 : 0;
+
+        const pitchInput = pitchFwdIn - pitchBackIn; // +1 = pitch nose down forward
+        const bankInput = bankLeftIn - bankRightIn;  // +1 = roll left & turn left
+        const yawInput = yawLeftIn - yawRightIn;
+
+        const groundY = Math.max(0.78, sampleWorldGround(h.x, h.z).y);
+        const airborne = h.y > groundY + 0.35;
+
+        // Smooth aerodynamic cyclic pitch & bank roll (auto-levels gently when neutral!)
+        const targetPitch = airborne ? -pitchInput * 0.38 : 0;
+        const targetRoll = airborne ? bankInput * 0.44 : 0;
+        h.pitch = THREE.MathUtils.lerp(h.pitch, targetPitch, Math.min(1, dt * 4.2));
+        h.roll = THREE.MathUtils.lerp(h.roll, targetRoll, Math.min(1, dt * 4.5));
+
+        // Coordinated banking turn + crisp Q/E tail-rotor hover yaw!
+        const yawRate = (airborne ? bankInput * 1.15 : 0) + yawInput * 1.65;
+        h.yaw += yawRate * Math.min(1, h.rotorRpm * 1.4) * dt;
+
+        // Collective vertical lift (only lifts off once turbine RPM >= 0.60!)
+        const liftReady = THREE.MathUtils.smoothstep(h.rotorRpm, 0.56, 0.92);
+        const collective = climbIn - descendIn;
+        if (liftReady > 0.05) {
+          const targetVy = collective > 0 ? collective * 18.5 * liftReady : collective < 0 ? collective * 15.0 : 0;
+          h.vy = THREE.MathUtils.lerp(h.vy, targetVy, Math.min(1, dt * 3.4));
+        } else {
+          h.vy = Math.max(-12, h.vy - 18 * dt);
+        }
+
+        // Tilted rotor thrust vector -> real forward/backward/lateral helicopter acceleration + aerodynamic drag!
+        const hFwdX = -Math.sin(h.yaw);
+        const hFwdZ = -Math.cos(h.yaw);
+        const hRightX = Math.cos(h.yaw);
+        const hRightZ = -Math.sin(h.yaw);
+        const forwardThrust = -Math.sin(h.pitch) * 64.0 * liftReady;
+        const lateralThrust = -Math.sin(h.roll) * 28.0 * liftReady;
+        if (airborne) {
+          h.vx += (hFwdX * forwardThrust + hRightX * lateralThrust) * dt;
+          h.vz += (hFwdZ * forwardThrust + hRightZ * lateralThrust) * dt;
+          const airDrag = Math.exp(-0.92 * dt);
+          h.vx *= airDrag;
+          h.vz *= airDrag;
+          // Cap top airspeed realistically at ~215 km/h (60 m/s)
+          const hSpd = Math.hypot(h.vx, h.vz);
+          if (hSpd > 60) {
+            h.vx = (h.vx / hSpd) * 60;
+            h.vz = (h.vz / hSpd) * 60;
+          }
+        } else {
+          h.vx *= Math.max(0, 1 - dt * 8);
+          h.vz *= Math.max(0, 1 - dt * 8);
+        }
+
+        // Integrate position + clamp to 20km world & ceiling (420m) + soft landing gear ground contact!
+        h.x = Math.max(-9600, Math.min(9600, h.x + h.vx * dt));
+        h.z = Math.max(-9600, Math.min(9600, h.z + h.vz * dt));
+        h.y = Math.min(420, h.y + h.vy * dt);
+
+        const nextGround = Math.max(0.78, sampleWorldGround(h.x, h.z).y);
+        if (h.y <= nextGround) {
+          h.y = nextGround;
+          if (h.vy < 0) h.vy = 0;
+          h.pitch = THREE.MathUtils.lerp(h.pitch, 0, Math.min(1, dt * 10));
+          h.roll = THREE.MathUtils.lerp(h.roll, 0, Math.min(1, dt * 10));
+        }
+
+        nearestHeliDist = 0;
+        nearestHeliRpm = h.rotorRpm;
+        nearestHeliLoad = Math.abs(collective) * 0.65 + Math.abs(pitchInput) * 0.35;
+        nearestHeliSpeedKmh = Math.hypot(h.vx, h.vz) * 3.6;
+      }
+    } else {
+      // Spatial rotor audio for nearby spinning helicopters (e.g. when riding as passenger or watching a friend take off!)
+      for (let i = 0; i < henziaRefs.helicopters.length; i++) {
+        const h = henziaRefs.helicopters[i];
+        if (h.rotorRpm < 0.02) continue;
+        const d = Math.hypot(henziaRefs.focusPos.x - h.x, henziaRefs.focusPos.y - h.y, henziaRefs.focusPos.z - h.z);
+        if (d < nearestHeliDist) {
+          nearestHeliDist = d;
+          nearestHeliRpm = h.rotorRpm;
+          nearestHeliLoad = 0.45;
+          nearestHeliSpeedKmh = 60;
+        }
+      }
+    }
+    henziaAudio.updateHelicopter(
+      nearestHeliRpm,
+      nearestHeliLoad,
+      nearestHeliSpeedKmh,
+      nearestHeliDist,
+      gs.escapeMenuOpen
+    );
+
+    // ------------------------------------------------------------------------
     // 3. REAL ANIMATED ON-FOOT WALK / SPRINT / CROUCH / JUMP (100% henziMurders!)
     // ------------------------------------------------------------------------
-    if (hz.mode === 'on_foot') {
+    if (hz.mode === 'on_foot' && !inTrans) {
       let moveX = 0;
       let moveZ = 0;
       if (activePlay) {
@@ -864,7 +1688,11 @@ export function VehicleController() {
         henziaRefs.footPos.y = footGround;
         footVelY.current = 0;
         footGrounded.current = true;
+      } else if (henziaRefs.footPos.y > footGround + 0.18) {
+        footGrounded.current = false;
       }
+      henziaRefs.footGrounded = footGrounded.current;
+      henziaRefs.footVelY = footVelY.current;
 
       const actualSpeed = activePlay ? Math.hypot(vx, vz) : 0;
       henziaRefs.footSpeed = actualSpeed;
@@ -885,22 +1713,42 @@ export function VehicleController() {
         footBobPhase.current = 0;
       }
 
-      // Sync animated OperativeAvatar props at 30 Hz
-      avatarSyncAccum.current += dt;
-      if (avatarSyncAccum.current >= 0.032) {
-        avatarSyncAccum.current = 0;
-        setFootState({
-          pos: [henziaRefs.footPos.x, henziaRefs.footPos.y, henziaRefs.footPos.z],
-          yaw: henziaRefs.footYaw,
-          speed: actualSpeed,
-        });
-      }
+      // Sync live transform directly into mutable ref (ZERO React re-renders per second!)
+      syncLocalOp(
+        henziaRefs.footPos.x,
+        henziaRefs.footPos.y,
+        henziaRefs.footPos.z,
+        henziaRefs.footYaw,
+        gs.escapeMenuOpen ? 0 : actualSpeed,
+        footGrounded.current,
+        footVelY.current
+      );
+      localOperativeRef.current.crouching = isCrouching;
     }
 
-    // Update universal focus point (used by Terrain Streamer, Shadow Tracker, Ocean, Sky, Minimap!)
+    // Update universal focus point (used by Terrain Streamer, Shadow Tracker, Ocean, Sky, Minimap, Multiplayer!)
     if (hz.mode === 'driving') {
       henziaRefs.focusPos.copy(henziaRefs.carPos);
       henziaRefs.focusYaw = henziaRefs.carYaw;
+    } else if (hz.mode === 'car_passenger') {
+      const rv = hz.activeRideTargetId ? henziaRefs.remoteVehicles.get(hz.activeRideTargetId) : null;
+      if (rv) {
+        henziaRefs.focusPos.set(rv.carX, rv.carY, rv.carZ);
+        henziaRefs.focusYaw = rv.carYaw;
+      } else {
+        // Friend disconnected -> exit safely onto street!
+        const sy = Math.max(0.05, sampleVisualSurface(henziaRefs.focusPos.x, henziaRefs.focusPos.z).y);
+        henziaRefs.footPos.set(henziaRefs.focusPos.x, sy, henziaRefs.focusPos.z);
+        hz.setMode('on_foot', null, 0);
+      }
+    } else if (hz.mode === 'heli_pilot' || hz.mode === 'heli_passenger') {
+      const h = hz.activeRideTargetId ? henziaRefs.helicopters.find((x) => x.id === hz.activeRideTargetId) : null;
+      if (h) {
+        henziaRefs.focusPos.set(h.x, h.y, h.z);
+        henziaRefs.focusYaw = h.yaw;
+      } else {
+        hz.setMode('on_foot', null, 0);
+      }
     } else {
       henziaRefs.focusPos.copy(henziaRefs.footPos);
       henziaRefs.focusYaw = camYawRef.current;
@@ -952,63 +1800,96 @@ export function VehicleController() {
     // ------------------------------------------------------------------------
     const persp = camera as THREE.PerspectiveCamera;
 
-    if (hz.mode === 'driving') {
+    if (hz.mode === 'driving' || hz.mode === 'car_passenger') {
+      const targetCarPos = henziaRefs.focusPos;
+      const targetCarYaw = henziaRefs.focusYaw;
+      const cFwdX = -Math.sin(targetCarYaw);
+      const cFwdZ = -Math.cos(targetCarYaw);
+
       // Auto-align camera yaw smoothly behind car when driving forward/backward (after 1.1s of no manual mouse look!)
       const manualIdle = performance.now() - lastManualLookAt.current > 1100;
-      if (!isDraggingLook.current && manualIdle && absSpeed > 1.2) {
-        const targetFollowYaw = speed >= -0.6 ? henziaRefs.carYaw : henziaRefs.carYaw + Math.PI;
+      if (hz.mode === 'driving' && !isDraggingLook.current && manualIdle && absSpeed > 1.2) {
+        const targetFollowYaw = speed >= -0.6 ? targetCarYaw : targetCarYaw + Math.PI;
         let diff = targetFollowYaw - camYawRef.current;
         while (diff > Math.PI) diff -= Math.PI * 2;
         while (diff < -Math.PI) diff += Math.PI * 2;
         camYawRef.current += diff * Math.min(1, dt * 4.8);
-        camPitchRef.current = THREE.MathUtils.lerp(camPitchRef.current, 0.14, Math.min(1, dt * 3.2));
+        camPitchRef.current = THREE.MathUtils.lerp(camPitchRef.current, -0.14, Math.min(1, dt * 3.2));
       }
 
-      // Smooth only vertical ground bounce (NEVER X/Z!) + tiny tasteful 0.35m launch kick!
-      smoothCamBaseY.current = THREE.MathUtils.lerp(smoothCamBaseY.current, henziaRefs.carPos.y, Math.min(1, dt * 14));
-      const targetKick = Math.max(-0.22, Math.min(0.38, accelMs2 * 0.012));
+      smoothCamBaseY.current = THREE.MathUtils.lerp(smoothCamBaseY.current, targetCarPos.y, Math.min(1, dt * 14));
+      const targetKick = hz.mode === 'driving' ? Math.max(-0.22, Math.min(0.38, accelMs2 * 0.012)) : 0;
       smoothLaunchKick.current = THREE.MathUtils.lerp(smoothLaunchKick.current, targetKick, Math.min(1, dt * 6));
 
+      const camEuler = new THREE.Euler(camPitchRef.current, camYawRef.current, 0, 'YXZ');
+
       if (cameraMode === 'fps') {
-        // Authentic Cockpit / Hood Driver View
+        const seatSide = hz.mode === 'car_passenger' ? 0.34 : -0.34;
+        const cRightX = Math.cos(targetCarYaw);
+        const cRightZ = -Math.sin(targetCarYaw);
         camera.position.set(
-          henziaRefs.carPos.x + fwdX * 0.38,
-          smoothCamBaseY.current + 1.14,
-          henziaRefs.carPos.z + fwdZ * 0.38
+          targetCarPos.x + cFwdX * 0.22 + cRightX * seatSide,
+          smoothCamBaseY.current + 1.12,
+          targetCarPos.z + cFwdZ * 0.22 + cRightZ * seatSide
         );
-        tmpLookTarget.set(
-          henziaRefs.carPos.x + fwdX * 32,
-          smoothCamBaseY.current + 1.05 - camPitchRef.current * 4,
-          henziaRefs.carPos.z + fwdZ * 32
-        );
-        camera.lookAt(tmpLookTarget);
+        camera.quaternion.setFromEuler(camEuler);
         persp.fov = THREE.MathUtils.lerp(persp.fov, fov, Math.min(1, dt * 8));
         persp.updateProjectionMatrix();
       } else {
-        // TRUE GTA VI LOCKED CHASE CAMERA (exact tight distance & framing from GTA VI references!)
-        const orbitFwdX = -Math.sin(camYawRef.current);
-        const orbitFwdZ = -Math.cos(camYawRef.current);
-        const fixedDist = 5.1 + Math.min(0.42, (henziaRefs.speedKmh / 300) * 0.42) + smoothLaunchKick.current;
-        const fixedHeight = 1.84 + camPitchRef.current * 2.55;
+        // 100% ROBLOX NON-INVERTED SPHERICAL ORBIT CHASE CAMERA!
+        const backDir = new THREE.Vector3(0, 0, 1).applyEuler(camEuler);
+        const fixedDist = 5.25 + Math.min(0.42, (henziaRefs.speedKmh / 300) * 0.42) + smoothLaunchKick.current;
+        const anchorY = smoothCamBaseY.current + 1.32;
 
-        const camX = henziaRefs.carPos.x - orbitFwdX * fixedDist;
-        const camZ = henziaRefs.carPos.z - orbitFwdZ * fixedDist;
+        const camX = targetCarPos.x + backDir.x * fixedDist;
+        const camZ = targetCarPos.z + backDir.z * fixedDist;
         const camGround = sampleWorldGround(camX, camZ).y;
-        const camY = Math.max(camGround + 0.75, smoothCamBaseY.current + fixedHeight);
+        const camY = Math.max(camGround + 0.55, anchorY + backDir.y * fixedDist);
 
         camera.position.set(camX, camY, camZ);
-        tmpLookTarget.set(
-          henziaRefs.carPos.x + orbitFwdX * 6.5,
-          smoothCamBaseY.current + 1.18,
-          henziaRefs.carPos.z + orbitFwdZ * 6.5
-        );
-        camera.lookAt(tmpLookTarget);
+        camera.quaternion.setFromEuler(camEuler);
 
-        // Subtle GTA VI speed-sense FOV (max +7 deg — NEVER stretches car away!)
-        const targetFov = fov + Math.min(7, (henziaRefs.speedKmh / 290) * 6.5) + (nitroActive ? 3.5 : 0);
+        const targetFov = fov + (hz.mode === 'driving' ? Math.min(7, (henziaRefs.speedKmh / 290) * 6.5) + (nitroActive ? 3.5 : 0) : 0);
         persp.fov = THREE.MathUtils.lerp(persp.fov, targetFov, Math.min(1, dt * 6));
         persp.updateProjectionMatrix();
       }
+    } else if (hz.mode === 'heli_pilot' || hz.mode === 'heli_passenger') {
+      // Wide Cinematic Roblox Non-Inverted Helicopter Orbit Camera!
+      const h = hz.activeRideTargetId ? henziaRefs.helicopters.find((x) => x.id === hz.activeRideTargetId) : null;
+      const hx = h ? h.x : henziaRefs.focusPos.x;
+      const hy = h ? h.y : henziaRefs.focusPos.y;
+      const hzPos = h ? h.z : henziaRefs.focusPos.z;
+      const hyaw = h ? h.yaw : henziaRefs.focusYaw;
+
+      const manualIdle = performance.now() - lastManualLookAt.current > 1200;
+      if (hz.mode === 'heli_pilot' && !isDraggingLook.current && manualIdle) {
+        let diff = hyaw - camYawRef.current;
+        while (diff > Math.PI) diff -= Math.PI * 2;
+        while (diff < -Math.PI) diff += Math.PI * 2;
+        camYawRef.current += diff * Math.min(1, dt * 3.4);
+        camPitchRef.current = THREE.MathUtils.lerp(camPitchRef.current, -0.22, Math.min(1, dt * 2.5));
+      }
+
+      const heliEuler = new THREE.Euler(camPitchRef.current, camYawRef.current, 0, 'YXZ');
+
+      if (cameraMode === 'fps') {
+        const hFwdX = -Math.sin(hyaw);
+        const hFwdZ = -Math.cos(hyaw);
+        camera.position.set(hx + hFwdX * 2.55, hy + 1.92, hzPos + hFwdZ * 2.55);
+        camera.quaternion.setFromEuler(heliEuler);
+      } else {
+        const backDir = new THREE.Vector3(0, 0, 1).applyEuler(heliEuler);
+        const heliDist = 15.6;
+        const anchorY = hy + 2.3;
+        const camX = hx + backDir.x * heliDist;
+        const camZ = hzPos + backDir.z * heliDist;
+        const camGround = sampleWorldGround(camX, camZ).y;
+        const camY = Math.max(camGround + 1.2, anchorY + backDir.y * heliDist);
+        camera.position.set(camX, camY, camZ);
+        camera.quaternion.setFromEuler(heliEuler);
+      }
+      persp.fov = THREE.MathUtils.lerp(persp.fov, fov + 5, Math.min(1, dt * 6));
+      persp.updateProjectionMatrix();
     } else {
       // Exact henziMurders First-Person / Third-Person On-Foot Camera with Crouch & Walk Bob!
       const isCrouching = useGameStore.getState().playerCrouching;
@@ -1057,28 +1938,42 @@ export function VehicleController() {
     }
   });
 
-  // Local player articulated 2-bone IK OperativeAvatar (identical to henziMurders!)
-  const localOperative = useMemo(
-    () => ({
-      id: playerId,
-      name: playerName,
-      role: 'innocent' as const,
-      isBot: false,
-      alive: true,
-      position: footState.pos,
-      yaw: footState.yaw,
-      speed: escapeMenuOpen ? 0 : footState.speed,
-      weaponEquipped: false,
-      crouching: playerCrouching,
-      accessory: playerAccessory,
-      suitAccent: playerAccent,
-    }),
-    [playerId, playerName, footState, escapeMenuOpen, playerCrouching, playerAccessory, playerAccent]
-  );
+  // Check if an online friend is riding in YOUR Ferrari 458's right-hand passenger bucket seat!
+  let ownCarPassenger: Operative | null = null;
+  for (const rid of remotePlayerIds) {
+    const rv = henziaRefs.remoteVehicles.get(rid);
+    if (rv && rv.mode === 'car_passenger' && rv.rideTargetId === playerId) {
+      ownCarPassenger = {
+        id: rv.id,
+        name: rv.name,
+        role: 'innocent',
+        isBot: false,
+        alive: true,
+        position: [0, 0, 0],
+        yaw: 0,
+        speed: 0,
+        weaponEquipped: false,
+        crouching: false,
+        grounded: true,
+        velY: 0,
+        accessory: 'none',
+        suitAccent: rv.suitAccent || '#ef4444',
+      };
+      break;
+    }
+  }
+
+  const showSeatedDriver =
+    cameraMode === 'tps' &&
+    ((mode === 'driving' && vehicleTrans === 'none') ||
+      (vehicleTrans !== 'none' && transSeated && transRef.current.targetKind === 'own_car'));
+  const showWalkingAvatar =
+    cameraMode === 'tps' &&
+    ((mode === 'on_foot' && vehicleTrans === 'none') || (vehicleTrans !== 'none' && !transSeated));
 
   return (
     <group>
-      {/* Hero Ferrari 458 Italia Supercar */}
+      {/* Hero Ferrari 458 Italia Supercar + Hinged Driver Door + Exact Blender-Baked ±450° Hand-Over-Hand Driver + Passenger Seat! */}
       <group ref={carGroupRef} position={[HERO_CAR_SPAWN.x, HERO_CAR_SPAWN.y, HERO_CAR_SPAWN.z]}>
         <HenziaSupercar
           ref={supercarRef}
@@ -1087,12 +1982,37 @@ export function VehicleController() {
           roughness={paint.roughness}
           isHero
         />
+        {showSeatedDriver && (
+          <group position={[-0.346, 0.0, -0.025]} rotation={[0, Math.PI, 0]} scale={0.88}>
+            <Suspense fallback={null}>
+              <OperativeAvatar
+                operative={localOperativeRef.current}
+                showLabel={false}
+                drivingMode
+                getSteeringWheelRad={() => henziaRefs.steeringWheelRad}
+                getDoorOpen={() => henziaRefs.doorOpen}
+              />
+            </Suspense>
+          </group>
+        )}
+        {ownCarPassenger && (
+          <group position={[0.346, 0.0, -0.025]} rotation={[0, Math.PI, 0]} scale={0.88}>
+            <Suspense fallback={null}>
+              <OperativeAvatar operative={ownCarPassenger} showLabel={false} forcedAnimState="PassengerSeat" />
+            </Suspense>
+          </group>
+        )}
       </group>
 
-      {/* Real 2-Bone Analytical IK Walking & Crouching Player Avatar (from henziMurders!) */}
-      {mode === 'on_foot' && cameraMode === 'tps' && (
+      {/* Real Studio Civilian Mocap Photorealistic Human Avatar (Walk · Jog · Run · Crouch · Jump · Fall · Door Entry!) */}
+      {showWalkingAvatar && (
         <Suspense fallback={null}>
-          <OperativeAvatar operative={localOperative} showLabel={false} />
+          <OperativeAvatar
+            operative={localOperativeRef.current}
+            showLabel={false}
+            forcedAnimState={vehicleTrans !== 'none' ? transClip : null}
+            avatarScale={vehicleTrans !== 'none' ? transScale : 1.0}
+          />
         </Suspense>
       )}
 

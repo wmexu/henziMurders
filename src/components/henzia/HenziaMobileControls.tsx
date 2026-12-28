@@ -57,6 +57,8 @@ export function HenziaMobileControls({ onToggleVehicle }: { onToggleVehicle: () 
       henziaRefs.touchInput.steer = 0;
       henziaRefs.touchInput.handbrake = false;
       henziaRefs.touchInput.nitro = false;
+      henziaRefs.touchInput.heliUp = false;
+      henziaRefs.touchInput.heliDown = false;
       setThumb((t) => (t.active ? { ...t, active: false } : t));
     }
   }, [escapeMenuOpen]);
@@ -269,11 +271,11 @@ export function HenziaMobileControls({ onToggleVehicle }: { onToggleVehicle: () 
               e.stopPropagation();
               onToggleVehicle();
             }}
-            aria-label={mode === 'driving' ? 'Exit Vehicle' : 'Enter Vehicle'}
+            aria-label={mode !== 'on_foot' ? 'Exit Vehicle' : 'Enter Vehicle'}
             style={{ ...btnBase, width: '48px', height: '48px' }}
           >
-            {mode === 'driving' ? <DoorOpen size={16} strokeWidth={1.8} /> : <Car size={16} strokeWidth={1.8} />}
-            <span style={{ fontSize: '8.5px', fontWeight: 500 }}>{mode === 'driving' ? 'Exit' : 'Drive'}</span>
+            {mode !== 'on_foot' ? <DoorOpen size={16} strokeWidth={1.8} /> : <Car size={16} strokeWidth={1.8} />}
+            <span style={{ fontSize: '8.5px', fontWeight: 500 }}>{mode !== 'on_foot' ? 'Exit' : 'Enter'}</span>
           </button>
 
           {mode === 'on_foot' && (
@@ -321,7 +323,55 @@ export function HenziaMobileControls({ onToggleVehicle }: { onToggleVehicle: () 
 
         {/* Bottom Primary Row */}
         <div style={{ display: 'flex', alignItems: 'center', gap: '10px', pointerEvents: 'auto' }}>
-          {mode === 'driving' ? (
+          {mode === 'heli_pilot' ? (
+            <>
+              <button
+                type="button"
+                onPointerDown={(e) => {
+                  e.stopPropagation();
+                  henziaRefs.touchInput.heliDown = true;
+                }}
+                onPointerUp={() => {
+                  henziaRefs.touchInput.heliDown = false;
+                }}
+                onPointerCancel={() => {
+                  henziaRefs.touchInput.heliDown = false;
+                }}
+                onPointerLeave={() => {
+                  henziaRefs.touchInput.heliDown = false;
+                }}
+                style={{ ...btnBase, width: '58px', height: '58px' }}
+              >
+                <span style={{ fontSize: '10px', fontWeight: 600 }}>Down</span>
+              </button>
+              <button
+                type="button"
+                onPointerDown={(e) => {
+                  e.stopPropagation();
+                  henziaRefs.touchInput.heliUp = true;
+                }}
+                onPointerUp={() => {
+                  henziaRefs.touchInput.heliUp = false;
+                }}
+                onPointerCancel={() => {
+                  henziaRefs.touchInput.heliUp = false;
+                }}
+                onPointerLeave={() => {
+                  henziaRefs.touchInput.heliUp = false;
+                }}
+                style={{
+                  ...btnBase,
+                  width: '66px',
+                  height: '66px',
+                  border: '1.5px solid rgba(255, 255, 255, 0.34)',
+                  backgroundColor: 'rgba(255, 255, 255, 0.14)',
+                }}
+              >
+                <ArrowUp size={22} strokeWidth={1.9} />
+                <span style={{ fontSize: '9px', fontWeight: 600 }}>Climb</span>
+              </button>
+            </>
+          ) : mode === 'driving' ? (
             <>
               <button
                 type="button"

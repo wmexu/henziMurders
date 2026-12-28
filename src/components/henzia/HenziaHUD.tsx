@@ -12,9 +12,9 @@ import {
   HENZIA_MISSIONS,
   INTERSTATE_SEGMENTS,
   ISLAND_SEGMENTS,
-  sampleWorldGround,
 } from '../../game/henziaWorld';
 import { EscapeMenu } from '../EscapeMenu';
+import { RobloxChat } from '../RobloxChat';
 import { useIsMobileDevice } from '../MobileControls';
 import { HenziaMobileControls } from './HenziaMobileControls';
 
@@ -255,6 +255,19 @@ function GtaViMinimap({
             ctx.strokeStyle = '#111214';
             ctx.lineWidth = 1.2;
             ctx.strokeRect(vx - 3, vz - 4, 6, 8);
+          }
+
+          // 6B. 4 World Helicopters — Bright Matte RED Dots with Dark Outlines!
+          for (let i = 0; i < henziaRefs.helicopters.length; i++) {
+            const h = henziaRefs.helicopters[i];
+            const [hx, hz] = toMap(h.x, h.z);
+            ctx.fillStyle = '#ef4444';
+            ctx.beginPath();
+            ctx.arc(hx, hz, 4.4, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.strokeStyle = '#0e0f13';
+            ctx.lineWidth = 1.6;
+            ctx.stroke();
           }
 
           // 7. Remote multiplayer friends — clean matte pink dot with dark outline (ZERO glow!)
@@ -754,6 +767,19 @@ function GtaViWorldMapOverlay({
             ctx.strokeRect(vx - 4, vz - 5, 8, 10);
           }
 
+          // 10B. 4 World Helicopters — Bright Matte RED Dots with Dark Outlines (live moving when flown!)
+          for (let i = 0; i < henziaRefs.helicopters.length; i++) {
+            const h = henziaRefs.helicopters[i];
+            const [hx, hz] = toScreen(h.x, h.z);
+            ctx.fillStyle = '#ef4444';
+            ctx.beginPath();
+            ctx.arc(hx, hz, 6.4, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.strokeStyle = '#0e0f13';
+            ctx.lineWidth = 2.2;
+            ctx.stroke();
+          }
+
           // 11. FRIEND / OTHER PLAYER BLIPS — Clean Matte Pink Circle with Crisp Dark Outline (ZERO Glow!)
           //     Automatically symmetric: on their screen THEY are the navigator chevron and YOU are the pink dot!
           for (const rv of henziaRefs.remoteVehicles.values()) {
@@ -957,26 +983,68 @@ export function HenziaHUD() {
     setEscapeMenuOpen,
   } = useGameStore();
   const mode = useHenziaStore((s) => s.mode);
-  const setMode = useHenziaStore((s) => s.setMode);
   const worldMapOpen = useHenziaStore((s) => s.worldMapOpen);
   const setWorldMapOpen = useHenziaStore((s) => s.setWorldMapOpen);
 
   const [boardCollapsed, setBoardCollapsed] = useState(true);
   const [copied, setCopied] = useState(false);
-  const [nearCar, setNearCar] = useState(false);
+  const [enterPrompt, setEnterPrompt] = useState<string | null>(null);
 
-  // Check proximity to Ferrari when on foot for clean monochrome prompt
+  // Check proximity to own Ferrari driver side, friend's Ferrari passenger seat, or any of the 4 Helicopters!
   useEffect(() => {
-    if (mode === 'driving') {
-      setNearCar(false);
+    if (mode !== 'on_foot') {
+      setEnterPrompt(null);
       return;
     }
     const id = window.setInterval(() => {
-      const d = henziaRefs.footPos.distanceTo(henziaRefs.carPos);
-      setNearCar(d < 6.5);
-    }, 200);
+      const fx = henziaRefs.footPos.x;
+      const fy = henziaRefs.footPos.y;
+      const fz = henziaRefs.footPos.z;
+      let bestDist = Infinity;
+      let bestLabel: string | null = null;
+
+      // 1. Own Ferrari driver seat (strict proximity <= 4.3m)
+      const dOwn = Math.hypot(fx - henziaRefs.carPos.x, fz - henziaRefs.carPos.z);
+      if (dOwn < 4.3 && dOwn < bestDist) {
+        bestDist = dOwn;
+        bestLabel = isMobile ? 'Tap — Enter Ferrari' : 'Press F — Enter Ferrari';
+      }
+
+      // 2. Friend's Ferrari passenger seat (<= 4.6m)
+      for (const rv of henziaRefs.remoteVehicles.values()) {
+        const dFriendCar = Math.hypot(fx - rv.carX, fz - rv.carZ);
+        if (dFriendCar < 4.6 && dFriendCar < bestDist) {
+          bestDist = dFriendCar;
+          bestLabel = isMobile
+            ? `Tap — Ride with ${rv.name}`
+            : `Press F — Ride Passenger (${rv.name})`;
+        }
+      }
+
+      // 3. Any of the 4 World Helicopters (3 seats each, <= 6.4m)
+      for (let i = 0; i < henziaRefs.helicopters.length; i++) {
+        const h = henziaRefs.helicopters[i];
+        const dHeli = Math.hypot(fx - h.x, fy - h.y, fz - h.z);
+        if (dHeli < 6.4 && dHeli < bestDist) {
+          const freePilot = !h.pilotId;
+          const freePass = !h.seat1Id || !h.seat2Id;
+          if (freePilot || freePass) {
+            bestDist = dHeli;
+            bestLabel = freePilot
+              ? isMobile
+                ? 'Tap — Fly Helicopter'
+                : 'Press F — Fly Helicopter'
+              : isMobile
+              ? 'Tap — Board Helicopter'
+              : 'Press F — Board Helicopter (Passenger)';
+          }
+        }
+      }
+
+      setEnterPrompt(bestLabel);
+    }, 180);
     return () => window.clearInterval(id);
-  }, [mode]);
+  }, [mode, isMobile]);
 
   const handleOpenEscapeMenu = () => {
     if (document.pointerLockElement) document.exitPointerLock?.();
@@ -991,26 +1059,7 @@ export function HenziaHUD() {
   };
 
   const handleToggleVehicle = () => {
-    const st = useHenziaStore.getState();
-    if (st.mode === 'driving') {
-      const leftX = -Math.cos(henziaRefs.carYaw) * 2.55;
-      const leftZ = Math.sin(henziaRefs.carYaw) * 2.55;
-      const fx = henziaRefs.carPos.x + leftX;
-      const fz = henziaRefs.carPos.z + leftZ;
-      henziaRefs.footPos.set(fx, Math.max(0.05, sampleWorldGround(fx, fz).y), fz);
-      henziaRefs.footYaw = henziaRefs.carYaw + Math.PI;
-      setMode('on_foot');
-    } else {
-      const d = henziaRefs.footPos.distanceTo(henziaRefs.carPos);
-      if (d > 8.5) {
-        const cx = henziaRefs.footPos.x + Math.cos(henziaRefs.footYaw) * 3.0;
-        const cz = henziaRefs.footPos.z - Math.sin(henziaRefs.footYaw) * 3.0;
-        henziaRefs.carPos.set(cx, sampleWorldGround(cx, cz).y + 0.075, cz);
-        henziaRefs.speedMs = 0;
-        henziaRefs.carVel.set(0, 0, 0);
-      }
-      setMode('driving');
-    }
+    henziaRefs.requestVehicleToggle?.();
   };
 
   const pillSize = isMobile ? 38 : 44;
@@ -1026,7 +1075,7 @@ export function HenziaHUD() {
 
   return (
     <div style={{ position: 'fixed', inset: 0, pointerEvents: 'none', zIndex: 20 }}>
-      {/* TOP-LEFT: Exact 1:1 henziMurders Dark Round Burger Pill */}
+      {/* TOP-LEFT: Exact 1:1 henziMurders Dark Round Burger Pill + Roblox-Style Chat Toggle & Window */}
       <div style={{ position: 'absolute', top: `${edgePad}px`, left: `${edgePad}px`, zIndex: 10, pointerEvents: 'auto' }}>
         <button
           onClick={handleOpenEscapeMenu}
@@ -1048,6 +1097,7 @@ export function HenziaHUD() {
           <BurgerIcon />
         </button>
       </div>
+      <RobloxChat isMobile={isMobile} pillSize={pillSize} edgePad={edgePad} />
 
       {/* TOP-RIGHT: Exact 1:1 henziMurders Collapsible Players Pill (collapsed by default for clean GTA VI screen!) */}
       <div
@@ -1163,7 +1213,7 @@ export function HenziaHUD() {
         >
           <GtaViMinimap
             isMobile={isMobile}
-            driving={mode === 'driving'}
+            driving={mode !== 'on_foot'}
             onOpenWorldMap={() => {
               if (document.pointerLockElement) document.exitPointerLock?.();
               setWorldMapOpen(true);
@@ -1176,13 +1226,13 @@ export function HenziaHUD() {
       {worldMapOpen && !escapeMenuOpen && (
         <GtaViWorldMapOverlay
           isMobile={isMobile}
-          driving={mode === 'driving'}
+          driving={mode !== 'on_foot'}
           onClose={() => setWorldMapOpen(false)}
         />
       )}
 
-      {/* Subtle Monochrome Context Prompt when on foot near vehicle (exact henziMurders style) */}
-      {nearCar && mode === 'on_foot' && !escapeMenuOpen && (
+      {/* Subtle Monochrome Context Prompt when on foot near Ferrari / Friend's Ferrari / Helicopter */}
+      {enterPrompt && mode === 'on_foot' && !escapeMenuOpen && (
         <button
           onClick={handleToggleVehicle}
           style={{
@@ -1204,8 +1254,31 @@ export function HenziaHUD() {
             cursor: 'pointer',
           }}
         >
-          {isMobile ? 'Tap — Enter Vehicle' : 'Press F — Enter Vehicle'}
+          {enterPrompt}
         </button>
+      )}
+
+      {/* Subtle Helicopter Flight Controls Hint while piloting */}
+      {mode === 'heli_pilot' && !escapeMenuOpen && !isMobile && (
+        <div
+          style={{
+            position: 'absolute',
+            bottom: '18px',
+            left: '50%',
+            transform: 'translateX(-50%)',
+            zIndex: 10,
+            padding: '5px 14px',
+            borderRadius: '9999px',
+            backgroundColor: 'rgba(18, 18, 20, 0.76)',
+            border: '1px solid rgba(255,255,255,0.1)',
+            color: 'rgba(255,255,255,0.78)',
+            fontSize: '11.5px',
+            fontWeight: 500,
+            pointerEvents: 'none',
+          }}
+        >
+          Space Climb · Shift Descend · WASD Fly · Q/E Yaw · F Exit
+        </div>
       )}
 
       {freeCursor && !escapeMenuOpen && !isMobile && (

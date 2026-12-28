@@ -156,7 +156,7 @@ function TracerLine({ from, to }: { from: [number, number, number]; to: [number,
 export function GameEntities() {
   // Pre-load gameplay GLBs inside Server <Suspense> (ONLY after joining a server, zero mid-round stutter!)
   useGLTF('/models/gold_coin.glb', '/draco/');
-  useGLTF('/models/character_agent.glb?v=4', '/draco/');
+  useGLTF('/models/character_human.glb', '/draco/');
   useGLTF('/models/weapon_knife.glb', '/draco/');
   useGLTF('/models/weapon_gun.glb', '/draco/');
   useGLTF('/models/fire_extinguisher.glb', '/draco/');

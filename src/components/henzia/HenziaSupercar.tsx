@@ -9,6 +9,8 @@ export interface SupercarHandle {
   setTelemetry: (opts: {
     steerAngle: number;
     steeringWheelRad?: number;
+    doorOpen?: number;
+    doorOpenR?: number;
     wheelSpin: number;
     braking: boolean;
     reversing: boolean;
@@ -109,7 +111,14 @@ export const HenziaSupercar = forwardRef<SupercarHandle, HenziaSupercarProps>(fu
     clone.traverse((obj) => {
       if ((obj as THREE.Mesh).isMesh) {
         const m = obj as THREE.Mesh;
-        m.castShadow = true;
+        const n = (m.name || '').toLowerCase();
+        // Performance: cast shadows ONLY from exterior body shell, door body & 4 tires (saves ~120k shadow tris/frame!)
+        m.castShadow =
+          n === 'body' ||
+          n === 'door_fl_body' ||
+          n === 'door_fr_body' ||
+          n.startsWith('wheel') ||
+          n.startsWith('tire');
         m.receiveShadow = true;
         const matName = (Array.isArray(m.material) ? m.material[0]?.name : m.material?.name) || '';
         if (matName === 'Body_Color') {
@@ -138,6 +147,8 @@ export const HenziaSupercar = forwardRef<SupercarHandle, HenziaSupercarProps>(fu
     const wheelRR = clone.getObjectByName('wheel_rr') || null;
     const steeringWheel = clone.getObjectByName('steering_wheel') || null;
     const steeringColumn = clone.getObjectByName('steering_column') || null;
+    const doorFL = clone.getObjectByName('door_fl') || null;
+    const doorFR = clone.getObjectByName('door_fr') || null;
 
     // 1. Keep stationary steering_column detached from rotating steering_wheel so only the wheel rim spins!
     clone.updateMatrixWorld(true);
@@ -192,6 +203,8 @@ export const HenziaSupercar = forwardRef<SupercarHandle, HenziaSupercarProps>(fu
       knuckleFR,
       steeringWheel,
       steeringWheelBaseQuat,
+      doorFL,
+      doorFR,
     };
   }, [gltf]);
 
@@ -220,7 +233,7 @@ export const HenziaSupercar = forwardRef<SupercarHandle, HenziaSupercarProps>(fu
         if (r !== undefined) rig.bodyMat.roughness = r;
         rig.bodyMat.needsUpdate = true;
       },
-      setTelemetry: ({ steerAngle, steeringWheelRad, wheelSpin, braking, reversing, lightsOn, nitroActive, pitch, roll }) => {
+      setTelemetry: ({ steerAngle, steeringWheelRad, doorOpen, doorOpenR, wheelSpin, braking, reversing, lightsOn, nitroActive, pitch, roll }) => {
         if (rig.knuckleFL) rig.knuckleFL.rotation.y = steerAngle;
         if (rig.knuckleFR) rig.knuckleFR.rotation.y = steerAngle;
         if (rig.wheelFL) rig.wheelFL.rotation.x = wheelSpin;
@@ -228,10 +241,18 @@ export const HenziaSupercar = forwardRef<SupercarHandle, HenziaSupercarProps>(fu
         if (rig.wheelRL) rig.wheelRL.rotation.x = wheelSpin;
         if (rig.wheelRR) rig.wheelRR.rotation.x = wheelSpin;
 
-        // TRUE REAL-LIFE 900-DEGREE STEERING WHEEL SPIN around its angled local Y steering-column axis!
-        // Positive steeringWheelRad (left turn up to +5*PI = +900 deg) -> negative spin around local +Y (CCW from driver!)
+        // Real hinged Ferrari 458 Spider driver (FL) & passenger (FR) doors swing outward 60 deg around front A-pillar hinges!
+        if (rig.doorFL && doorOpen !== undefined) {
+          rig.doorFL.rotation.y = -doorOpen * 1.05;
+        }
+        if (rig.doorFR && doorOpenR !== undefined) {
+          rig.doorFR.rotation.y = doorOpenR * 1.05;
+        }
+
+        // TRUE REAL-LIFE ±450-DEGREE STEERING WHEEL SPIN around its angled local Y steering-column axis!
+        // Positive steeringWheelRad (left turn up to +2.5*PI = +450 deg) -> negative spin around local +Y (CCW from driver!)
         if (rig.steeringWheel) {
-          const wheelTurnRad = -(steeringWheelRad !== undefined ? steeringWheelRad : steerAngle * 14.0);
+          const wheelTurnRad = -(steeringWheelRad !== undefined ? steeringWheelRad : steerAngle * 10.0);
           steerSpinQuatRef.current.setFromAxisAngle(LOCAL_Y_AXIS, wheelTurnRad);
           rig.steeringWheel.quaternion.copy(rig.steeringWheelBaseQuat).multiply(steerSpinQuatRef.current);
         }

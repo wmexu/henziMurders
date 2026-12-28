@@ -16,6 +16,7 @@ import {
 } from '../game/supabaseMultiplayer';
 import { FIRE_ALARM_POS, FIRE_EXTINGUISHER_STATIONS, getRoomNameAt } from '../game/mapData';
 import { worldRefs } from '../game/worldRefs';
+import { chatFocusBridge } from '../game/chatStore';
 import { OperativeAvatar } from './OperativeAvatar';
 
 const WALK_SPEED = 4.35;
@@ -116,6 +117,8 @@ export function PlayerController() {
   const lastDragPos = useRef({ x: 0, y: 0 });
   const lastUnlockAt = useRef(0);
   const skipNextUnlockMenu = useRef(false);
+  const suppressAutoMenuUntil = useRef(0);
+  const unlockMenuTimerRef = useRef<number | null>(null);
   const yaw = useRef(Math.PI);
   const pitch = useRef(0);
   const currentEyeHeight = useRef(STAND_EYE_HEIGHT);
@@ -388,6 +391,22 @@ export function PlayerController() {
     lockEscapeKeyboard();
 
     const onKeyDown = (e: KeyboardEvent) => {
+      // Never pop Escape Menu on screenshots (Win+Shift+S / PrintScreen), Alt+Tab, Meta, or Slash chat!
+      if (
+        e.code === 'PrintScreen' ||
+        e.code === 'MetaLeft' ||
+        e.code === 'MetaRight' ||
+        e.code === 'AltLeft' ||
+        e.code === 'AltRight' ||
+        e.code === 'Slash' ||
+        e.key === '/' ||
+        e.metaKey ||
+        e.altKey
+      ) {
+        suppressAutoMenuUntil.current = performance.now() + 1200;
+        if (e.code === 'Slash' || e.key === '/') return;
+      }
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
       const st = useGameStore.getState();
 
       if (e.code === 'Escape') {
@@ -476,15 +495,30 @@ export function PlayerController() {
       keys.current[e.code] = false;
     };
 
-    const onWindowBlur = () => clearAllKeys();
-    const onVisibilityChange = () => {
-      if (document.hidden) clearAllKeys();
+    const suppressAutoMenu = () => {
+      clearAllKeys();
+      suppressAutoMenuUntil.current = performance.now() + 1400;
+      if (unlockMenuTimerRef.current !== null) {
+        window.clearTimeout(unlockMenuTimerRef.current);
+        unlockMenuTimerRef.current = null;
+      }
     };
+
+    const onWindowBlur = () => suppressAutoMenu();
+    const onVisibilityChange = () => {
+      if (document.hidden) suppressAutoMenu();
+    };
+    const onPageHide = () => suppressAutoMenu();
 
     const onPointerLockChange = () => {
       const locked = document.pointerLockElement === gl.domElement;
       const st = useGameStore.getState();
       st.setPointerLocked(locked);
+
+      if (unlockMenuTimerRef.current !== null) {
+        window.clearTimeout(unlockMenuTimerRef.current);
+        unlockMenuTimerRef.current = null;
+      }
 
       if (locked) {
         skipNextUnlockMenu.current = false;
@@ -493,16 +527,45 @@ export function PlayerController() {
       }
 
       clearAllKeys();
+      const now = performance.now();
 
-      if (skipNextUnlockMenu.current || st.freeCursor) {
+      if (
+        skipNextUnlockMenu.current ||
+        chatFocusBridge.skipNextUnlockMenu ||
+        chatFocusBridge.chatInputActive ||
+        now < chatFocusBridge.suppressUnlockUntil ||
+        now < suppressAutoMenuUntil.current ||
+        document.hidden ||
+        !document.hasFocus() ||
+        st.freeCursor
+      ) {
         skipNextUnlockMenu.current = false;
+        chatFocusBridge.skipNextUnlockMenu = false;
         return;
       }
 
-      if (st.screen === 'in_server' && st.sceneReady && !st.escapeMenuOpen) {
-        lastUnlockAt.current = performance.now();
-        st.setEscapeMenuOpen(true);
-      }
+      unlockMenuTimerRef.current = window.setTimeout(() => {
+        unlockMenuTimerRef.current = null;
+        const cur = useGameStore.getState();
+        const t = performance.now();
+        if (
+          document.pointerLockElement === gl.domElement ||
+          document.hidden ||
+          !document.hasFocus() ||
+          t < suppressAutoMenuUntil.current ||
+          t < chatFocusBridge.suppressUnlockUntil ||
+          chatFocusBridge.chatInputActive ||
+          document.activeElement instanceof HTMLInputElement ||
+          document.activeElement instanceof HTMLTextAreaElement ||
+          cur.freeCursor
+        ) {
+          return;
+        }
+        if (cur.screen === 'in_server' && cur.sceneReady && !cur.escapeMenuOpen) {
+          lastUnlockAt.current = t;
+          cur.setEscapeMenuOpen(true);
+        }
+      }, 75);
     };
 
     const onMouseMove = (e: MouseEvent) => {
@@ -556,6 +619,8 @@ export function PlayerController() {
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
     window.addEventListener('blur', onWindowBlur);
+    window.addEventListener('pagehide', onPageHide);
+    window.addEventListener('beforeunload', onPageHide);
     document.addEventListener('visibilitychange', onVisibilityChange);
     document.addEventListener('pointerlockchange', onPointerLockChange);
     window.addEventListener('mousemove', onMouseMove);
@@ -566,7 +631,13 @@ export function PlayerController() {
     return () => {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
+      if (unlockMenuTimerRef.current !== null) {
+        window.clearTimeout(unlockMenuTimerRef.current);
+        unlockMenuTimerRef.current = null;
+      }
       window.removeEventListener('blur', onWindowBlur);
+      window.removeEventListener('pagehide', onPageHide);
+      window.removeEventListener('beforeunload', onPageHide);
       document.removeEventListener('visibilitychange', onVisibilityChange);
       document.removeEventListener('pointerlockchange', onPointerLockChange);
       window.removeEventListener('mousemove', onMouseMove);

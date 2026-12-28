@@ -4,6 +4,7 @@ import { useGameStore } from '../game/store';
 import { broadcastDiscoStart, broadcastGunPickup } from '../game/supabaseMultiplayer';
 import { FIRE_EXTINGUISHER_STATIONS } from '../game/mapData';
 import { EscapeMenu } from './EscapeMenu';
+import { RobloxChat } from './RobloxChat';
 import { MobileControls, useIsMobileDevice } from './MobileControls';
 
 function BurgerIcon() {
@@ -288,6 +289,11 @@ export function HUD() {
           <BurgerIcon />
         </button>
       </div>
+
+      {/* TOP-LEFT ROBLOX CHAT PILL + MINI SCROLLABLE CHAT WINDOW (opens instantly on click or / key!) */}
+      {phase !== 'blackout' && (
+        <RobloxChat isMobile={isMobile} pillSize={pillSize} edgePad={edgePad} />
+      )}
 
       {/* TOP-CENTER: Clean Minimal Timer Pill (shows live fire count cleanly during fire emergency!) */}
       {phase !== 'blackout' && (

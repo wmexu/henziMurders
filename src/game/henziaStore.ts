@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import { HENZIA_MISSIONS } from './henziaWorld';
-import { henziaRefs } from './henziaRefs';
+import { HenziaMode, henziaRefs } from './henziaRefs';
 
 export type HenziaScreen = 'title' | 'servers' | 'playing';
 export type TimeOfDay = 'afternoon' | 'sunset' | 'night';
@@ -40,7 +40,9 @@ interface HenziaState {
   // Player Profile
   playerId: string;
   playerName: string;
-  mode: 'driving' | 'on_foot';
+  mode: HenziaMode;
+  activeRideTargetId: string | null;
+  activeSeatIdx: number;
   carPaintId: string;
   timeOfDay: TimeOfDay;
   cameraMode: HenziaCameraMode;
@@ -77,7 +79,7 @@ interface HenziaState {
   setSceneReady: (ready: boolean) => void;
   setPlayerName: (name: string) => void;
   toggleMode: () => void;
-  setMode: (mode: 'driving' | 'on_foot') => void;
+  setMode: (mode: HenziaMode, rideTargetId?: string | null, seatIdx?: number) => void;
   setCarPaint: (id: string) => void;
   cycleTimeOfDay: () => void;
   setTimeOfDay: (tod: TimeOfDay) => void;
@@ -130,6 +132,8 @@ export const useHenziaStore = create<HenziaState>((set, get) => ({
   playerId: randomId(),
   playerName: 'Driver',
   mode: 'driving',
+  activeRideTargetId: null,
+  activeSeatIdx: 0,
   carPaintId: 'rosso',
   timeOfDay: 'afternoon',
   cameraMode: 'chase',
@@ -162,8 +166,17 @@ export const useHenziaStore = create<HenziaState>((set, get) => ({
   setScreen: (screen) => set({ screen }),
   setSceneReady: (sceneReady) => set({ sceneReady }),
   setPlayerName: (name) => set({ playerName: name.slice(0, 16) || 'Driver' }),
-  toggleMode: () => set((s) => ({ mode: s.mode === 'driving' ? 'on_foot' : 'driving' })),
-  setMode: (mode) => set({ mode }),
+  toggleMode: () =>
+    set((s) => ({
+      mode: s.mode === 'driving' ? 'on_foot' : 'driving',
+      activeRideTargetId: null,
+      activeSeatIdx: 0,
+    })),
+  setMode: (mode, rideTargetId = null, seatIdx = 0) => {
+    henziaRefs.activeRideTargetId = rideTargetId;
+    henziaRefs.activeSeatIdx = seatIdx;
+    set({ mode, activeRideTargetId: rideTargetId, activeSeatIdx: seatIdx });
+  },
   setCarPaint: (carPaintId) => set({ carPaintId }),
   cycleTimeOfDay: () =>
     set((s) => {
