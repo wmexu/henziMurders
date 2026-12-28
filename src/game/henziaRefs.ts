@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { HELICOPTER_SPAWNS, HERO_CAR_SPAWN } from './henziaWorld';
+import { CarModelKey, HELICOPTER_SPAWNS, HERO_CAR_SPAWN, PARKED_CAR_SPAWNS } from './henziaWorld';
 import { AccessoryType } from './types';
 
 export type HenziaMode =
@@ -27,6 +27,8 @@ export interface HelicopterState {
   tailRotorSpin: number; // cumulative rad
   doorOpenL: number;     // 0..1 left cabin door (Co-Pilot / Rear Passenger)
   doorOpenR: number;     // 0..1 right cockpit door (Pilot)
+  destroyed: boolean;
+  destroyedUntil: number;
   pilotId: string | null;
   seat1Id: string | null;
   seat2Id: string | null;
@@ -37,10 +39,79 @@ export interface HelicopterState {
   lastNetUpdate: number;
 }
 
+export interface ParkedCarState {
+  id: string;
+  modelKey: CarModelKey;
+  name: string;
+  paintHex: string;
+  metalness: number;
+  roughness: number;
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  vx: number;
+  vz: number;
+  pitch: number;
+  roll: number;
+  speedMs: number;
+  steerAngle: number;
+  steeringWheelRad: number;
+  wheelSpin: number;
+  doorOpen: number;
+  doorOpenR: number;
+  braking: boolean;
+  reversing: boolean;
+  lightsOn: boolean;
+  nitroActive: boolean;
+  spawnX: number;
+  spawnY: number;
+  spawnZ: number;
+  spawnYaw: number;
+}
+
+export interface NpcCarLive {
+  id: number;
+  modelKey: CarModelKey;
+  paintHex: string;
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  speed: number;
+  targetSpeed: number;
+  wheelSpin: number;
+  braking: boolean;
+  // Knockback / crash impulse physics state when hit by player or friend!
+  kx: number;
+  kz: number;
+  spinVel: number;
+  stunTimer: number;
+  pitchShock: number;
+}
+
+export interface ExplosionEvent {
+  id: number;
+  x: number;
+  y: number;
+  z: number;
+  startTime: number;
+}
+
+export interface CrashSparkEvent {
+  id: number;
+  x: number;
+  y: number;
+  z: number;
+  intensity: number;
+  startTime: number;
+}
+
 export interface RemoteVehicleState {
   id: string;
   name: string;
   color: string;
+  carModelKey?: CarModelKey;
   suitAccent: string;
   accessory: AccessoryType;
   mode: HenziaMode;
@@ -51,7 +122,7 @@ export interface RemoteVehicleState {
   y: number;
   z: number;
   yaw: number;
-  // Separate persistent Ferrari 458 position so the car stays parked where the player exited it!
+  // Separate persistent car position so the car stays parked where the player exited it!
   carX: number;
   carY: number;
   carZ: number;
@@ -94,6 +165,8 @@ export function createInitialHelicopters(): HelicopterState[] {
     tailRotorSpin: 0,
     doorOpenL: 0,
     doorOpenR: 0,
+    destroyed: false,
+    destroyedUntil: 0,
     pilotId: null,
     seat1Id: null,
     seat2Id: null,
@@ -104,6 +177,41 @@ export function createInitialHelicopters(): HelicopterState[] {
     lastNetUpdate: 0,
   }));
 }
+
+export function createInitialParkedCars(): ParkedCarState[] {
+  return PARKED_CAR_SPAWNS.map((sp) => ({
+    id: sp.id,
+    modelKey: sp.modelKey,
+    name: sp.name,
+    paintHex: sp.paintHex,
+    metalness: sp.metalness,
+    roughness: sp.roughness,
+    x: sp.x,
+    y: sp.y,
+    z: sp.z,
+    yaw: sp.yaw,
+    vx: 0,
+    vz: 0,
+    pitch: 0,
+    roll: 0,
+    speedMs: 0,
+    steerAngle: 0,
+    steeringWheelRad: 0,
+    wheelSpin: 0,
+    doorOpen: 0,
+    doorOpenR: 0,
+    braking: false,
+    reversing: false,
+    lightsOn: false,
+    nitroActive: false,
+    spawnX: sp.x,
+    spawnY: sp.y,
+    spawnZ: sp.z,
+    spawnYaw: sp.yaw,
+  }));
+}
+
+let fxSeq = 1;
 
 export const henziaRefs = {
   // Authoritative Personal Ferrari 458 State (60 FPS)
@@ -132,6 +240,28 @@ export const henziaRefs = {
   nitro: 100,
   nitroActive: false,
   suspensionBounce: 0,
+
+  // Active car ID: 'own' = personal Ferrari, or 'parked_g63' | 'parked_aventador' | 'parked_porsche918'!
+  activeCarId: 'own' as string,
+  activeCarModelKey: 'ferrari' as CarModelKey,
+
+  // 3 Brand-New Hyper-Realistic Parked Drivable Roadside Cars (AMG G63, Aventador, Porsche 918!)
+  parkedCars: createInitialParkedCars(),
+
+  // Live Streaming NPC Traffic Cars (read by VehicleController for real car-to-NPC crash physics!)
+  npcCars: [] as NpcCarLive[],
+
+  // Active Explosion & Crash Spark Visual FX Queues
+  explosions: [] as ExplosionEvent[],
+  crashSparks: [] as CrashSparkEvent[],
+  spawnExplosion(x: number, y: number, z: number) {
+    henziaRefs.explosions.push({ id: fxSeq++, x, y, z, startTime: performance.now() * 0.001 });
+    if (henziaRefs.explosions.length > 6) henziaRefs.explosions.shift();
+  },
+  spawnCrashSparks(x: number, y: number, z: number, intensity = 0.7) {
+    henziaRefs.crashSparks.push({ id: fxSeq++, x, y, z, intensity, startTime: performance.now() * 0.001 });
+    if (henziaRefs.crashSparks.length > 10) henziaRefs.crashSparks.shift();
+  },
 
   // Active passenger / helicopter ride references (zero React churn!)
   activeRideTargetId: null as string | null,

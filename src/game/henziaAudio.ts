@@ -749,6 +749,67 @@ class HenziaAudioEngine {
     this.triggerExhaustPop(0.04, 0.22, true);
   }
 
+  /** Heavy metallic vehicle-to-vehicle crash impact crunch + low chassis thud */
+  public playCarCrash(intensity = 0.7) {
+    if (!this.ctx || !this.masterGain || this.muted || this.stopped) return;
+    const lvl = clamp(intensity, 0.15, 1.0);
+    const now = this.ctx.currentTime;
+    const sr = this.ctx.sampleRate;
+    const len = Math.round(sr * (0.26 + lvl * 0.22));
+    const buf = this.ctx.createBuffer(1, len, sr);
+    const d = buf.getChannelData(0);
+    let lp = 0;
+    const cLp = 1 - Math.exp((-2 * Math.PI * 520) / sr);
+    for (let i = 0; i < len; i++) {
+      const t = i / sr;
+      const n = Math.random() * 2 - 1;
+      lp += cLp * (n - lp);
+      const thud = Math.sin(2 * Math.PI * (78 - 36 * Math.min(1, t * 7)) * t) * Math.exp(-t / 0.085);
+      const crunch = n * Math.exp(-t / (0.045 + lvl * 0.06)) * (0.55 + 0.45 * Math.sin(t * 210));
+      const glass = lvl > 0.55 ? n * Math.exp(-t / 0.12) * Math.sin(t * 4200) * 0.25 : 0;
+      d[i] = Math.tanh((thud * 1.15 + lp * 1.1 + crunch * 0.85 + glass) * 1.45) * lvl;
+    }
+    const src = this.ctx.createBufferSource();
+    src.buffer = buf;
+    const g = this.ctx.createGain();
+    g.gain.value = 0.85 * lvl;
+    src.connect(g);
+    g.connect(this.masterGain);
+    src.start(now);
+  }
+
+  /** Massive cinematic helicopter building-impact explosion boom + shockwave rumble + fire crackle */
+  public playExplosion() {
+    if (!this.ctx || !this.masterGain || this.muted || this.stopped) return;
+    const now = this.ctx.currentTime;
+    const sr = this.ctx.sampleRate;
+    const dur = 2.1;
+    const len = Math.round(sr * dur);
+    const buf = this.ctx.createBuffer(1, len, sr);
+    const d = buf.getChannelData(0);
+    let lp1 = 0;
+    let lp2 = 0;
+    const c1 = 1 - Math.exp((-2 * Math.PI * 190) / sr);
+    const c2 = 1 - Math.exp((-2 * Math.PI * 950) / sr);
+    for (let i = 0; i < len; i++) {
+      const t = i / sr;
+      const n = Math.random() * 2 - 1;
+      lp1 += c1 * (n - lp1);
+      lp2 += c2 * (n - lp2);
+      const shock = Math.sin(2 * Math.PI * (62 * Math.exp(-t * 2.8) + 22) * t) * Math.exp(-t / 0.34);
+      const blast = lp1 * 2.4 * Math.exp(-t / 0.58) + lp2 * 1.2 * Math.exp(-t / 0.22);
+      const crackle = t > 0.08 && Math.random() > 0.985 ? (Math.random() * 2 - 1) * Math.exp(-t / 0.95) * 0.65 : 0;
+      d[i] = Math.tanh((shock * 1.35 + blast + crackle) * 1.6) * 0.92;
+    }
+    const src = this.ctx.createBufferSource();
+    src.buffer = buf;
+    const g = this.ctx.createGain();
+    g.gain.value = 1.0;
+    src.connect(g);
+    g.connect(this.masterGain);
+    src.start(now);
+  }
+
   public playCheckpointChime() {
     if (!this.ctx || !this.masterGain || this.muted || this.stopped) return;
     const now = this.ctx.currentTime;

@@ -1,8 +1,86 @@
 import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef } from 'react';
 import * as THREE from 'three';
 import { useGLTF } from '@react-three/drei';
+import { CarModelKey } from '../../game/henziaWorld';
 
 useGLTF.preload('/models/ferrari.glb', '/draco/');
+useGLTF.preload('/models/car_g63.glb', '/draco/');
+useGLTF.preload('/models/car_aventador.glb', '/draco/');
+useGLTF.preload('/models/car_porsche918.glb', '/draco/');
+
+export interface CarModelSpec {
+  key: CarModelKey;
+  url: string;
+  label: string;
+  wheelRadius: number;
+  seatDriver: [number, number, number];
+  seatPass: [number, number, number];
+  doorOffsetX: number;
+  chassisPivotY: number;
+  headlightPos: [number, number, number];
+  exhaustZ: number;
+  exhaustY: number;
+  shadowSize: [number, number];
+}
+
+export const CAR_MODEL_SPECS: Record<CarModelKey, CarModelSpec> = {
+  ferrari: {
+    key: 'ferrari',
+    url: '/models/ferrari.glb',
+    label: 'Ferrari 458 Spider',
+    wheelRadius: 0.358,
+    seatDriver: [-0.346, 0.0, -0.025],
+    seatPass: [0.346, 0.0, -0.025],
+    doorOffsetX: 1.58,
+    chassisPivotY: 0.42,
+    headlightPos: [0.72, 0.72, -2.05],
+    exhaustZ: 2.26,
+    exhaustY: 0.34,
+    shadowSize: [2.75, 5.25],
+  },
+  g63: {
+    key: 'g63',
+    url: '/models/car_g63.glb',
+    label: 'Mercedes-AMG G63',
+    wheelRadius: 0.395,
+    seatDriver: [-0.398, 0.49, -0.015],
+    seatPass: [0.398, 0.49, -0.015],
+    doorOffsetX: 1.72,
+    chassisPivotY: 0.58,
+    headlightPos: [0.76, 1.02, -2.32],
+    exhaustZ: 2.38,
+    exhaustY: 0.44,
+    shadowSize: [2.95, 5.55],
+  },
+  aventador: {
+    key: 'aventador',
+    url: '/models/car_aventador.glb',
+    label: 'Lamborghini Aventador',
+    wheelRadius: 0.344,
+    seatDriver: [-0.376, 0.0, -0.112],
+    seatPass: [0.376, 0.0, -0.112],
+    doorOffsetX: 1.70,
+    chassisPivotY: 0.40,
+    headlightPos: [0.78, 0.66, -2.25],
+    exhaustZ: 2.36,
+    exhaustY: 0.36,
+    shadowSize: [2.95, 5.45],
+  },
+  porsche918: {
+    key: 'porsche918',
+    url: '/models/car_porsche918.glb',
+    label: 'Porsche 918 Spyder',
+    wheelRadius: 0.369,
+    seatDriver: [-0.323, 0.0, -0.106],
+    seatPass: [0.323, 0.0, -0.106],
+    doorOffsetX: 1.72,
+    chassisPivotY: 0.40,
+    headlightPos: [0.76, 0.68, -2.18],
+    exhaustZ: 2.28,
+    exhaustY: 0.40,
+    shadowSize: [3.05, 5.35],
+  },
+};
 
 export interface SupercarHandle {
   setPaint: (hex: string, metalness?: number, roughness?: number) => void;
@@ -23,29 +101,31 @@ export interface SupercarHandle {
 }
 
 interface HenziaSupercarProps {
+  modelKey?: CarModelKey;
   paintHex: string;
   metalness?: number;
   roughness?: number;
   isHero?: boolean;
+  castShadows?: boolean;
   scale?: number;
 }
 
 const LOCAL_Y_AXIS = new THREE.Vector3(0, 1, 0);
 
 /**
- * Photorealistic Ferrari 458 Italia (`ferrari.glb`) with:
- * - True MeshPhysicalMaterial automotive clearcoat metallic paint
- * - Re-parented Front Steering Knuckles so front wheels steer Y AND spin X cleanly
- * - Dedicated Chassis Suspension Group so ONLY the body pitches smoothly on acceleration/braking
- *   while all 4 tires stay 100% planted flat on the asphalt (ZERO tractor/train bouncing!)
- * - Physically accurate Steering Wheel rotation around its true angled steering-column Y axis
- *   (with stationary steering_column detached so the wheel spins in a true circle, never tilts sideways!)
+ * Universal Hyper-Realistic Automotive Clearcoat Supercar Rig (`ferrari`, `g63`, `aventador`, `porsche918`):
+ * - True MeshPhysicalMaterial automotive clearcoat metallic paint across ALL 4 cars
+ * - Front Steering Knuckles so front wheels steer Y AND spin X cleanly with zero wobble
+ * - Sprung Chassis Suspension Pivot so ONLY the car body pitches/rolls on acceleration/braking/cornering
+ * - Physically accurate ±450-degree Steering Wheel rotation around its exact angled steering column shaft
+ * - Dual Hinged Front Doors (`door_fl`, `door_fr`) swinging outward 60 deg during boarding/exiting!
  */
 export const HenziaSupercar = forwardRef<SupercarHandle, HenziaSupercarProps>(function HenziaSupercar(
-  { paintHex, metalness = 0.84, roughness = 0.14, isHero = false, scale = 1.0 },
+  { modelKey = 'ferrari', paintHex, metalness = 0.84, roughness = 0.14, isHero = false, castShadows = true, scale = 1.0 },
   ref
 ) {
-  const gltf = useGLTF('/models/ferrari.glb', '/draco/');
+  const spec = CAR_MODEL_SPECS[modelKey] ?? CAR_MODEL_SPECS.ferrari;
+  const gltf = useGLTF(spec.url, '/draco/');
   const fxTiltRef = useRef<THREE.Group>(null);
   const nitroFlameRef = useRef<THREE.Group>(null);
   const headlightLRef = useRef<THREE.SpotLight>(null);
@@ -64,7 +144,7 @@ export const HenziaSupercar = forwardRef<SupercarHandle, HenziaSupercarProps>(fu
       clearcoat: 1.0,
       clearcoatRoughness: 0.03,
       reflectivity: 1.0,
-      envMapIntensity: 2.0,
+      envMapIntensity: 2.05,
     });
 
     const glassMat = new THREE.MeshPhysicalMaterial({
@@ -72,7 +152,7 @@ export const HenziaSupercar = forwardRef<SupercarHandle, HenziaSupercarProps>(fu
       metalness: 0.15,
       roughness: 0.04,
       transparent: true,
-      opacity: 0.62,
+      opacity: 0.58,
       clearcoat: 1.0,
       clearcoatRoughness: 0.02,
       envMapIntensity: 2.2,
@@ -108,35 +188,58 @@ export const HenziaSupercar = forwardRef<SupercarHandle, HenziaSupercarProps>(fu
       metalness: 0.04,
     });
 
+    const upgradeMaterial = (mat: THREE.Material): THREE.Material => {
+      const matName = mat?.name || '';
+      const ln = matName.toLowerCase();
+      if (matName === 'Body_Color' || matName.startsWith('CarPaint_Body')) {
+        return bodyMat;
+      }
+      if (matName === 'Glass_Gray' || matName.startsWith('CarGlass_Window')) {
+        return glassMat;
+      }
+      if (matName === 'metal_chrome' || matName.startsWith('CarChrome_')) {
+        return chromeMat;
+      }
+      if (matName === 'Taillight_Glass' || matName.startsWith('CarLight_Tail')) {
+        return taillightMat;
+      }
+      if (
+        matName === 'Projector_Glass' ||
+        matName === 'Turn_Signal_LED' ||
+        matName.startsWith('CarLight_Head')
+      ) {
+        return headlightMat;
+      }
+      if (matName === 'Tires' || matName.startsWith('CarTire_Rubber')) {
+        return tireMat;
+      }
+      if ((mat as THREE.MeshStandardMaterial).isMeshStandardMaterial) {
+        const cloned = (mat as THREE.MeshStandardMaterial).clone();
+        cloned.envMapIntensity = ln.includes('carbon') ? 1.85 : 1.45;
+        return cloned;
+      }
+      return mat;
+    };
+
     clone.traverse((obj) => {
       if ((obj as THREE.Mesh).isMesh) {
         const m = obj as THREE.Mesh;
         const n = (m.name || '').toLowerCase();
-        // Performance: cast shadows ONLY from exterior body shell, door body & 4 tires (saves ~120k shadow tris/frame!)
         m.castShadow =
-          n === 'body' ||
-          n === 'door_fl_body' ||
-          n === 'door_fr_body' ||
-          n.startsWith('wheel') ||
-          n.startsWith('tire');
+          castShadows &&
+          (n === 'body' ||
+            n === 'door_fl' ||
+            n === 'door_fr' ||
+            n === 'door_fl_body' ||
+            n === 'door_fr_body' ||
+            n.startsWith('wheel') ||
+            n.startsWith('tire'));
         m.receiveShadow = true;
-        const matName = (Array.isArray(m.material) ? m.material[0]?.name : m.material?.name) || '';
-        if (matName === 'Body_Color') {
-          m.material = bodyMat;
-        } else if (matName === 'Glass_Gray') {
-          m.material = glassMat;
-        } else if (matName === 'metal_chrome') {
-          m.material = chromeMat;
-        } else if (matName === 'Taillight_Glass') {
-          m.material = taillightMat;
-        } else if (matName === 'Projector_Glass' || matName === 'Turn_Signal_LED') {
-          m.material = headlightMat;
-        } else if (matName === 'Tires') {
-          m.material = tireMat;
-        } else if (m.material && (m.material as THREE.MeshStandardMaterial).isMeshStandardMaterial) {
-          const cloned = (m.material as THREE.MeshStandardMaterial).clone();
-          cloned.envMapIntensity = 1.45;
-          m.material = cloned;
+
+        if (Array.isArray(m.material)) {
+          m.material = m.material.map(upgradeMaterial);
+        } else if (m.material) {
+          m.material = upgradeMaterial(m.material);
         }
       }
     });
@@ -150,16 +253,13 @@ export const HenziaSupercar = forwardRef<SupercarHandle, HenziaSupercarProps>(fu
     const doorFL = clone.getObjectByName('door_fl') || null;
     const doorFR = clone.getObjectByName('door_fr') || null;
 
-    // 1. Keep stationary steering_column detached from rotating steering_wheel so only the wheel rim spins!
     clone.updateMatrixWorld(true);
     if (steeringColumn && steeringWheel && steeringWheel.parent) {
       steeringWheel.parent.attach(steeringColumn);
     }
 
-    // Store native glTF quaternion of steering_wheel (-110 deg X -> local +Y runs cleanly down the steering shaft!)
     const steeringWheelBaseQuat = steeringWheel ? steeringWheel.quaternion.clone() : new THREE.Quaternion();
 
-    // 2. Rig Front Steering Knuckles so front wheels steer Y AND spin X cleanly with zero wobble
     const wrapSteeringKnuckle = (wheel: THREE.Object3D | null): THREE.Group | null => {
       if (!wheel || !wheel.parent) return null;
       const knuckle = new THREE.Group();
@@ -174,13 +274,11 @@ export const HenziaSupercar = forwardRef<SupercarHandle, HenziaSupercarProps>(fu
     const knuckleFL = wrapSteeringKnuckle(wheelFL);
     const knuckleFR = wrapSteeringKnuckle(wheelFR);
 
-    // 3. Separate sprung chassis body from the 4 wheels so acceleration/braking pitch tilts ONLY the car body
-    //    while all 4 wheels stay 100% planted on the asphalt!
     const rootNode = clone.getObjectByName('RootNode') || clone;
     const wheelSet = new Set<THREE.Object3D | null>([knuckleFL, knuckleFR, wheelFL, wheelFR, wheelRL, wheelRR]);
     const chassisPivot = new THREE.Group();
     chassisPivot.name = 'chassis_suspension_pivot';
-    chassisPivot.position.set(0, 0.42, 0);
+    chassisPivot.position.set(0, spec.chassisPivotY, 0);
     rootNode.add(chassisPivot);
     chassisPivot.updateMatrixWorld(true);
 
@@ -206,7 +304,7 @@ export const HenziaSupercar = forwardRef<SupercarHandle, HenziaSupercarProps>(fu
       doorFL,
       doorFR,
     };
-  }, [gltf]);
+  }, [gltf, spec.chassisPivotY, castShadows]);
 
   useEffect(() => {
     rig.bodyMat.color.set(paintHex);
@@ -233,7 +331,19 @@ export const HenziaSupercar = forwardRef<SupercarHandle, HenziaSupercarProps>(fu
         if (r !== undefined) rig.bodyMat.roughness = r;
         rig.bodyMat.needsUpdate = true;
       },
-      setTelemetry: ({ steerAngle, steeringWheelRad, doorOpen, doorOpenR, wheelSpin, braking, reversing, lightsOn, nitroActive, pitch, roll }) => {
+      setTelemetry: ({
+        steerAngle,
+        steeringWheelRad,
+        doorOpen,
+        doorOpenR,
+        wheelSpin,
+        braking,
+        reversing,
+        lightsOn,
+        nitroActive,
+        pitch,
+        roll,
+      }) => {
         if (rig.knuckleFL) rig.knuckleFL.rotation.y = steerAngle;
         if (rig.knuckleFR) rig.knuckleFR.rotation.y = steerAngle;
         if (rig.wheelFL) rig.wheelFL.rotation.x = wheelSpin;
@@ -241,7 +351,6 @@ export const HenziaSupercar = forwardRef<SupercarHandle, HenziaSupercarProps>(fu
         if (rig.wheelRL) rig.wheelRL.rotation.x = wheelSpin;
         if (rig.wheelRR) rig.wheelRR.rotation.x = wheelSpin;
 
-        // Real hinged Ferrari 458 Spider driver (FL) & passenger (FR) doors swing outward 60 deg around front A-pillar hinges!
         if (rig.doorFL && doorOpen !== undefined) {
           rig.doorFL.rotation.y = -doorOpen * 1.05;
         }
@@ -249,15 +358,12 @@ export const HenziaSupercar = forwardRef<SupercarHandle, HenziaSupercarProps>(fu
           rig.doorFR.rotation.y = doorOpenR * 1.05;
         }
 
-        // TRUE REAL-LIFE ±450-DEGREE STEERING WHEEL SPIN around its angled local Y steering-column axis!
-        // Positive steeringWheelRad (left turn up to +2.5*PI = +450 deg) -> negative spin around local +Y (CCW from driver!)
         if (rig.steeringWheel) {
           const wheelTurnRad = -(steeringWheelRad !== undefined ? steeringWheelRad : steerAngle * 10.0);
           steerSpinQuatRef.current.setFromAxisAngle(LOCAL_Y_AXIS, wheelTurnRad);
           rig.steeringWheel.quaternion.copy(rig.steeringWheelBaseQuat).multiply(steerSpinQuatRef.current);
         }
 
-        // Smooth acceleration squat / braking dive on sprung chassis body ONLY (tires stay 100% flat on road, ZERO vertical bounce!)
         rig.chassisPivot.rotation.x = pitch;
         rig.chassisPivot.rotation.z = roll;
         if (fxTiltRef.current) {
@@ -277,20 +383,18 @@ export const HenziaSupercar = forwardRef<SupercarHandle, HenziaSupercarProps>(fu
         }
         rig.headlightMat.emissiveIntensity = lightsOn ? 6.2 : 0.25;
 
-    const nearH = 0.04;
-    if (isHero) {
-      const spotInt = lightsOn ? 44 : 0;
-      if (headlightLRef.current) headlightLRef.current.intensity = spotInt;
-      if (headlightRRef.current) headlightRRef.current.intensity = spotInt;
-      if (nitroFlameRef.current) {
-        nitroFlameRef.current.visible = nitroActive;
-        if (nitroActive) {
-          const pulse = 0.85 + Math.random() * 0.45;
-          nitroFlameRef.current.scale.set(1, 1, pulse);
+        if (isHero) {
+          const spotInt = lightsOn ? 44 : 0;
+          if (headlightLRef.current) headlightLRef.current.intensity = spotInt;
+          if (headlightRRef.current) headlightRRef.current.intensity = spotInt;
+          if (nitroFlameRef.current) {
+            nitroFlameRef.current.visible = nitroActive;
+            if (nitroActive) {
+              const pulse = 0.85 + Math.random() * 0.45;
+              nitroFlameRef.current.scale.set(1, 1, pulse);
+            }
+          }
         }
-      }
-      void nearH;
-    }
       },
     }),
     [rig, isHero]
@@ -313,7 +417,7 @@ export const HenziaSupercar = forwardRef<SupercarHandle, HenziaSupercarProps>(fu
   return (
     <group scale={scale}>
       <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.025, 0.1]} renderOrder={1}>
-        <planeGeometry args={[2.75, 5.25]} />
+        <planeGeometry args={spec.shadowSize} />
         <meshBasicMaterial map={underShadowTex} transparent depthWrite={false} opacity={0.85} />
       </mesh>
       <primitive object={rig.scene} />
@@ -322,7 +426,7 @@ export const HenziaSupercar = forwardRef<SupercarHandle, HenziaSupercarProps>(fu
         <group ref={fxTiltRef}>
           <spotLight
             ref={headlightLRef}
-            position={[-0.72, 0.72, -2.05]}
+            position={[-spec.headlightPos[0], spec.headlightPos[1], spec.headlightPos[2]]}
             angle={0.62}
             penumbra={0.85}
             distance={76}
@@ -332,7 +436,7 @@ export const HenziaSupercar = forwardRef<SupercarHandle, HenziaSupercarProps>(fu
           />
           <spotLight
             ref={headlightRRef}
-            position={[0.72, 0.72, -2.05]}
+            position={[spec.headlightPos[0], spec.headlightPos[1], spec.headlightPos[2]]}
             angle={0.62}
             penumbra={0.85}
             distance={76}
@@ -343,7 +447,7 @@ export const HenziaSupercar = forwardRef<SupercarHandle, HenziaSupercarProps>(fu
           <object3D ref={targetLRef} position={[-1.8, -0.55, -42]} />
           <object3D ref={targetRRef} position={[1.8, -0.55, -42]} />
 
-          <group ref={nitroFlameRef} position={[0, 0.34, 2.26]} visible={false}>
+          <group ref={nitroFlameRef} position={[0, spec.exhaustY, spec.exhaustZ]} visible={false}>
             {[-0.12, 0, 0.12].map((ex, i) => (
               <mesh key={i} position={[ex, 0, 0.38]} rotation={[Math.PI * 0.5, 0, 0]}>
                 <coneGeometry args={[0.075, 0.85, 10]} />

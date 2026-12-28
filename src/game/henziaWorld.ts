@@ -987,6 +987,61 @@ export const HELICOPTER_SPAWNS: HelicopterSpawnDef[] = [
   },
 ];
 
+export type CarModelKey = 'ferrari' | 'g63' | 'aventador' | 'porsche918';
+
+export interface ParkedCarSpawnDef {
+  id: string;
+  modelKey: CarModelKey;
+  name: string;
+  paintHex: string;
+  metalness: number;
+  roughness: number;
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+}
+
+// 3 Brand-New Hyper-Realistic Parked Roadside Cars on Ocean Drive & Downtown curb parking spots!
+export const PARKED_CAR_SPAWNS: ParkedCarSpawnDef[] = [
+  {
+    id: 'parked_g63',
+    modelKey: 'g63',
+    name: 'Mercedes-AMG G63',
+    paintHex: '#15181f', // Obsidian Black Metallic
+    metalness: 0.88,
+    roughness: 0.13,
+    x: 112.4,
+    y: BASE_CITY_Y + 0.055,
+    z: 122,
+    yaw: 0, // Parked cleanly along west Ocean Drive curb right ahead of spawn!
+  },
+  {
+    id: 'parked_aventador',
+    modelKey: 'aventador',
+    name: 'Lamborghini Aventador',
+    paintHex: '#f59e0b', // Arancio Borealis Metallic
+    metalness: 0.86,
+    roughness: 0.13,
+    x: 127.6,
+    y: BASE_CITY_Y + 0.055,
+    z: 96,
+    yaw: 0, // Parked cleanly on east Ocean Drive palm curb right ahead of spawn!
+  },
+  {
+    id: 'parked_porsche918',
+    modelKey: 'porsche918',
+    name: 'Porsche 918 Spyder',
+    paintHex: '#cfd6df', // Liquid Metal Silver
+    metalness: 0.90,
+    roughness: 0.12,
+    x: 112.4,
+    y: BASE_CITY_Y + 0.055,
+    z: 56,
+    yaw: 0, // Parked right in front of Ocean Drive waterfront condos!
+  },
+];
+
 // Iconic hero spawn: Right-hand northbound lane of Ocean Drive facing Downtown Skyscrapers + Sunset + Bay Bridge!
 export const HERO_CAR_SPAWN = {
   x: 124.2,
@@ -994,6 +1049,38 @@ export const HERO_CAR_SPAWN = {
   z: 148,
   yaw: 0, // Faces -Z (North along Ocean Drive right toward the Bay Bridge & Skyline!)
 };
+
+/** 3D Helicopter-to-Building collision check across ALL Downtown skyscrapers, hotels, garages, villas & gas stations! */
+export function checkHelicopterBuildingCollision(
+  x: number,
+  y: number,
+  z: number,
+  heliRadius = 4.6
+): { hit: boolean; kind?: WorldMapBuilding['kind'] } {
+  const blds = getWorldMapBuildings();
+  for (let i = 0; i < blds.length; i++) {
+    const b = blds[i];
+    const hw = b.w * 0.5 + heliRadius;
+    const hd = b.d * 0.5 + heliRadius;
+    if (Math.abs(x - b.x) > hw || Math.abs(z - b.z) > hd) continue;
+    const baseY = sampleWorldGround(b.x, b.z).y;
+    const height =
+      b.kind === 'tower'
+        ? 98
+        : b.kind === 'hotel'
+        ? 35
+        : b.kind === 'garage'
+        ? 22
+        : b.kind === 'villa'
+        ? 11.5
+        : 8.8;
+    // Helicopter fuselage + rotor span reaches from y to y + 3.8m
+    if (y < baseY + height && y + 3.8 > baseY) {
+      return { hit: true, kind: b.kind };
+    }
+  }
+  return { hit: false };
+}
 
 export interface WorldMapBuilding {
   x: number;

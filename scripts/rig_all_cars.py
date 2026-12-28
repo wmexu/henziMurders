@@ -239,7 +239,7 @@ def tag_materials(car_key):
         elif car_key == "porsche918":
             if "p918_paint" in ln or ln.endswith("_paint") or ln == "paint":
                 mat.name = "CarPaint_Body"
-            elif "glasses_r" in ln or "windscreen" in ln or "p918_glass" in ln:
+            elif "glasses" in ln or "windscreen" in ln or "p918_glass" in ln:
                 mat.name = "CarGlass_Window"
             elif "taillight" in ln:
                 mat.name = "CarLight_Tail"
@@ -247,7 +247,7 @@ def tag_materials(car_key):
                 mat.name = "CarLight_Head"
 
 
-def rig_single_car(car_key, src_glb, out_glb, target_len_m):
+def rig_single_car(car_key, src_glb, out_glb, target_len_m, target_wheelbase_m=None):
     print(f"\n================ RIGGING {car_key} ({src_glb.name}) ================")
     bpy.ops.wm.read_factory_settings(use_empty=True)
     bpy.ops.import_scene.gltf(filepath=str(src_glb))
@@ -346,22 +346,37 @@ def rig_single_car(car_key, src_glb, out_glb, target_len_m):
     bpy.context.view_layer.update()
 
     # Verify Left/Right wheel names after rotation (in Blender: Left MUST be -X, Right MUST be +X, Front +Y, Rear -Y!)
-    mn_all, mx_all = get_mesh_world_bounds(all_meshes)
-    cur_len = max(1e-4, mx_all.y - mn_all.y)
-    scale_f = target_len_m / cur_len
+    wheel_all = raw_wheels["fl"] + raw_wheels["fr"] + raw_wheels["rl"] + raw_wheels["rr"]
+    if target_wheelbase_m is not None:
+        # Scale by exact wheelbase (100% immune to any stray giant root helper mesh like in g63.glb!)
+        wb_now = (0.5 * (get_mesh_world_bounds(raw_wheels["fl"])[0] + get_mesh_world_bounds(raw_wheels["fl"])[1]
+                         + get_mesh_world_bounds(raw_wheels["fr"])[0] + get_mesh_world_bounds(raw_wheels["fr"])[1]) * 0.5
+                  - 0.5 * (get_mesh_world_bounds(raw_wheels["rl"])[0] + get_mesh_world_bounds(raw_wheels["rl"])[1]
+                           + get_mesh_world_bounds(raw_wheels["rr"])[0] + get_mesh_world_bounds(raw_wheels["rr"])[1]) * 0.5)
+        cur_wb = max(1e-5, math.hypot(wb_now.x, wb_now.y))
+        scale_f = target_wheelbase_m / cur_wb
+    else:
+        mn_all, mx_all = get_mesh_world_bounds(all_meshes)
+        cur_len = max(1e-4, mx_all.y - mn_all.y)
+        scale_f = target_len_m / cur_len
     norm_parent.scale = (scale_f, scale_f, scale_f)
     bpy.context.view_layer.update()
 
-    mn_all, mx_all = get_mesh_world_bounds(all_meshes)
-    wheel_all = raw_wheels["fl"] + raw_wheels["fr"] + raw_wheels["rl"] + raw_wheels["rr"]
     mn_w, mx_w = get_mesh_world_bounds(wheel_all)
-
-    cx = 0.5 * (mn_all.x + mx_all.x)
-    cy = 0.5 * (mn_all.y + mx_all.y)
+    cx = 0.5 * (mn_w.x + mx_w.x)
+    cy = 0.5 * (mn_w.y + mx_w.y)
     tz = -mn_w.z
     norm_parent.location = (-cx, -cy, tz)
     bpy.context.view_layer.update()
 
+    # Prune any stray outlier meshes far outside the actual car volume (e.g. invisible FBX skybox/ground helpers)
+    for m in list(all_meshes):
+        mn_m, mx_m = get_mesh_world_bounds([m])
+        if (mx_m.x - mn_m.x) > 8.0 or (mx_m.y - mn_m.y) > 9.0 or (mx_m.z - mn_m.z) > 6.0:
+            print(f"  PRUNED OUTLIER MESH: {m.name} size=({mx_m.x-mn_m.x:.2f},{mx_m.y-mn_m.y:.2f},{mx_m.z-mn_m.z:.2f})")
+            bpy.data.objects.remove(m, do_unlink=True)
+            all_meshes.remove(m)
+    bpy.context.view_layer.update()
     mn_all, mx_all = get_mesh_world_bounds(all_meshes)
     print(f"  NORMALIZED BOUNDS (Blender X,Y,Z): min=({mn_all.x:.3f},{mn_all.y:.3f},{mn_all.z:.3f}) max=({mx_all.x:.3f},{mx_all.y:.3f},{mx_all.z:.3f}) size=({mx_all.x-mn_all.x:.3f} x {mx_all.y-mn_all.y:.3f} x {mx_all.z-mn_all.z:.3f})")
 
@@ -431,7 +446,9 @@ def rig_single_car(car_key, src_glb, out_glb, target_len_m):
         ms = wheel_groups_by_quad.get(k, [])
         mn, mx = get_mesh_world_bounds(ms)
         c = 0.5 * (mn + mx)
-        rads.append(0.5 * (mx.z - mn.z))
+        r = 0.5 * (mx.z - mn.z)
+        if r > 0.20:
+            rads.append(r)
         piv = Matrix.Translation(c)
         wobj = join_and_bake_to_pivot(ms, f"wheel_{k}", piv, root)
         decimate_if_heavy(wobj, 4200)
@@ -554,8 +571,10 @@ def render_3car_qa(specs):
             root.location.x = xoff
         for o in added:
             if o.name.startswith("door_fl"):
-                o.rotation_euler = (0.0, 0.0, math.radians(-56.0))
+                o.rotation_mode = "XYZ"
+                o.rotation_euler = (0.0, 0.0, math.radians(-58.0))
             elif o.name.startswith("wheel_fl") or o.name.startswith("wheel_fr"):
+                o.rotation_mode = "XYZ"
                 o.rotation_euler = (0.0, 0.0, math.radians(24.0))
             if o.type == "MESH" and o.data:
                 for m in o.data.materials:
@@ -567,6 +586,12 @@ def render_3car_qa(specs):
                             bsdf.inputs["Roughness"].default_value = 0.14
                             if "Coat Weight" in bsdf.inputs:
                                 bsdf.inputs["Coat Weight"].default_value = 1.0
+                    elif m and "CarGlass_Window" in m.name and m.use_nodes:
+                        bsdf = m.node_tree.nodes.get("Principled BSDF")
+                        if bsdf:
+                            bsdf.inputs["Base Color"].default_value = (0.05, 0.08, 0.12, 1.0)
+                            bsdf.inputs["Alpha"].default_value = 0.55
+                            bsdf.inputs["Roughness"].default_value = 0.05
 
     # Studio lighting
     for name, loc, energy in [
@@ -598,15 +623,8 @@ def render_3car_qa(specs):
 
 def main():
     specs = []
-    specs.append(rig_single_car("g63", SCRATCH_CARS / "g63.glb", OUT_MODELS / "car_g63.glb", 4.72))
-    specs.append(rig_single_car("aventador", SCRATCH_CARS / "aventador.glb", OUT_MODELS / "car_aventador.glb", 4.78))
-    specs.append(rig_single_car("porsche918", SCRATCH_CARS / "porsche.glb", OUT_MODELS / "car_porsche918.glb", 4.64))
-
-    spec_path = SCRATCH_CARS / "rigged_car_specs.json"
-    spec_path.write_text(json.dumps(specs, indent=2), encoding="utf-8")
-    print("\n=== ALL 3 CAR SPECS ===")
+    specs.append(rig_single_car("porsche918", SCRATCH_CARS / "porsche.glb", OUT_MODELS / "car_porsche918.glb", 4.64, target_wheelbase_m=None))
     print(json.dumps(specs, indent=2))
-    render_3car_qa(specs)
 
 
 if __name__ == "__main__":
